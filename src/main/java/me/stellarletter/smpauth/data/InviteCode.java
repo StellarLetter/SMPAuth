@@ -6,9 +6,10 @@ package me.stellarletter.smpauth.data;
  * <ul>
  *   <li>{@code maxDepth}：兑换者还能向下传几层。兑换者创建的子码深度必须 ≤ maxDepth − 1；
  *       0 表示兑换者不能再邀请。</li>
- *   <li>{@code maxCount}：兑换者最多能直接创建多少张子码。创建子码时设置的数量不得超过这个值；
- *       0 表示兑换者不能再邀请。</li>
- *   <li>{@code remaining}：兑换者当前还可以创建的子码数量。</li>
+ *   <li>{@code maxCount}：这张码名下的整棵子树最多能容纳多少张子孙码（所有层级合计）。
+ *       创建任意子孙码时，这张码（如果在其祖先链上）都会消耗 1 个名额；创建子码时设置的子码数量上限
+ *       不得超过这张码的 maxCount；0 表示兑换者不能再邀请。</li>
+ *   <li>{@code remaining}：当前还剩多少个子树名额 = maxCount − 现存（未撤销）的全部子孙码数。</li>
  * </ul>
  */
 public final class InviteCode {

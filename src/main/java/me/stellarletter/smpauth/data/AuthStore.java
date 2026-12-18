@@ -14,11 +14,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -29,6 +32,9 @@ public final class AuthStore {
 
     public static final int MAX_DEPTH = 32;
     public static final int MAX_COUNT = 1000;
+
+    /** 数据格式版本 2：`remaining` 按整棵子树（所有子孙码）计算，不再只算直接子码。 */
+    public static final int CURRENT_DATA_VERSION = 2;
 
     public static final class Data {
         public int version = 1;
@@ -47,7 +53,7 @@ public final class AuthStore {
 
     public synchronized void load() {
         if (!Files.exists(file)) {
-            data = new Data();
+            data = emptyData();
             return;
         }
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -62,6 +68,9 @@ public final class AuthStore {
                 loaded.invites = new LinkedHashMap<>();
             }
             data = loaded;
+            if (loaded.version < CURRENT_DATA_VERSION) {
+                migrate(loaded);
+            }
         } catch (Exception e) {
             // 损坏的数据文件绝不能当作“全新服务器”静默覆盖前先留档，再以空库启动：
             // 空库意味着所有人都需要邀请码/管理员放行，不会因此放行未授权玩家。
@@ -75,9 +84,59 @@ public final class AuthStore {
             }
             SMPAuth.LOGGER.error("认证数据文件 {} 读取失败，已留档为 {} 并以空数据启动：{}",
                     file, backup, e.toString());
-            data = new Data();
+            data = emptyData();
             save();
         }
+    }
+
+    private static Data emptyData() {
+        Data fresh = new Data();
+        fresh.version = CURRENT_DATA_VERSION;
+        return fresh;
+    }
+
+    /**
+     * 旧数据迁移。
+     *
+     * <p>版本 1 只在创建直接子码时扣减父码的 {@code remaining}；版本 2 起创建任意层级的子码都会扣整条
+     * 祖先链。迁移时按现有邀请码树重算每张码的剩余名额 = {@code maxCount} − 现存（未撤销）的全部子孙码数。</p>
+     */
+    private void migrate(Data target) {
+        Map<String, List<String>> childrenByParent = new LinkedHashMap<>();
+        for (InviteCode invite : target.invites.values()) {
+            if (invite.parent != null && !invite.revoked) {
+                childrenByParent.computeIfAbsent(invite.parent, key -> new ArrayList<>()).add(invite.code);
+            }
+            if (invite.maxCount < 0) {
+                invite.maxCount = 0;
+            }
+        }
+        for (InviteCode invite : target.invites.values()) {
+            int used = countDescendants(invite.code, childrenByParent);
+            invite.remaining = Math.max(0, invite.maxCount - used);
+        }
+        target.version = CURRENT_DATA_VERSION;
+        SMPAuth.LOGGER.info("SMPAuth 数据已升级到版本 {}：{} 张邀请码的剩余名额已按整棵子树重算",
+                CURRENT_DATA_VERSION, target.invites.size());
+        save();
+    }
+
+    private static int countDescendants(String code, Map<String, List<String>> childrenByParent) {
+        int count = 0;
+        Set<String> visited = new HashSet<>();
+        visited.add(code);
+        ArrayDeque<String> queue = new ArrayDeque<>();
+        queue.add(code);
+        while (!queue.isEmpty()) {
+            String current = queue.poll();
+            for (String child : childrenByParent.getOrDefault(current, List.of())) {
+                if (visited.add(child)) {
+                    count++;
+                    queue.add(child);
+                }
+            }
+        }
+        return count;
     }
 
     public synchronized void save() {
@@ -148,6 +207,9 @@ public final class AuthStore {
     /**
      * 兑换者用自己的额度创建一张子码。
      *
+     * <p>创建成功时，绑定码以及这条邀请关系上的每一张上级码（直到根码）都各消耗 1 个名额；
+     * 因此任何一张上级码名额用完都会阻止创建。</p>
+     *
      * @throws AuthException 玩家没有邀请码、额度/深度已用完、参数越界等
      */
     public synchronized InviteCode createChild(UUID ownerUuid, int maxDepth, int maxCount) {
@@ -174,14 +236,41 @@ public final class AuthStore {
         if (maxCount < 0 || maxCount > parent.maxCount) {
             throw new AuthException("最大数量必须在 0~" + parent.maxCount + " 之间");
         }
+
+        // 先检查整条祖先链，全部通过后再一次性扣减，避免创建失败时把部分上级名额扣掉。
+        List<InviteCode> chain = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (InviteCode current = parent; current != null; ) {
+            if (!seen.add(current.code)) {
+                throw new AuthException("邀请码链路存在循环，无法继续邀请");
+            }
+            chain.add(current);
+            if (current.parent == null) {
+                break;
+            }
+            InviteCode ancestor = data.invites.get(current.parent);
+            if (ancestor == null) {
+                throw new AuthException("上级邀请码记录缺失，无法继续邀请");
+            }
+            if (ancestor.revoked) {
+                throw new AuthException("上级邀请码 " + AuthCrypto.formatCode(ancestor.code) + " 已被撤销，无法继续邀请");
+            }
+            if (ancestor.remaining <= 0) {
+                throw new AuthException("上级邀请码 " + AuthCrypto.formatCode(ancestor.code) + " 的名额已用完，无法继续邀请");
+            }
+            current = ancestor;
+        }
+        for (InviteCode current : chain) {
+            current.remaining--;
+        }
+
         InviteCode child = newCode(owner.inviteCode, owner.uuid, maxDepth, maxCount, false, System.currentTimeMillis());
-        parent.remaining--;
         data.invites.put(child.code, child);
         save();
         return child;
     }
 
-    /** 撤销自己创建、尚未被兑换的子码，并把名额还给父码。 */
+    /** 撤销自己创建、尚未被兑换的子码，并把名额还给整条上级链（父码直到根码）。 */
     public synchronized boolean revoke(UUID ownerUuid, String rawCode) {
         String code = AuthCrypto.normalizeCode(rawCode);
         InviteCode invite = code == null ? null : data.invites.get(code);
@@ -198,9 +287,14 @@ public final class AuthStore {
             throw new AuthException("该邀请码已被兑换，不能撤销");
         }
         invite.revoked = true;
-        InviteCode parent = invite.parent == null ? null : data.invites.get(invite.parent);
-        if (parent != null && parent.remaining < parent.maxCount) {
-            parent.remaining++;
+        Set<String> seen = new HashSet<>();
+        seen.add(invite.code);
+        InviteCode ancestor = invite.parent == null ? null : data.invites.get(invite.parent);
+        while (ancestor != null && seen.add(ancestor.code)) {
+            if (ancestor.remaining < ancestor.maxCount) {
+                ancestor.remaining++;
+            }
+            ancestor = ancestor.parent == null ? null : data.invites.get(ancestor.parent);
         }
         save();
         return true;
@@ -295,7 +389,8 @@ public final class AuthStore {
      *
      * <p>玩家已绑定邀请码：只允许把该码的 {@code maxDepth}/{@code maxCount} 调到不小于当前值；
      * 数量上限增加多少，{@code remaining} 就同步增加多少（已用掉的名额保持不变）。已有子码各自的
-     * 深度/数量上限不受影响。玩家没有绑定邀请码（例如经 /auth 放行）时，创建一张管理员授予的根码并直接绑定给该玩家。</p>
+     * 深度/数量上限不受影响；祖先码的名额也不会因提额而变化。玩家没有绑定邀请码（例如经 /auth 放行）时，
+     * 创建一张管理员授予的根码并直接绑定给该玩家。</p>
      */
     public synchronized InviteCode adjustQuota(UUID playerUuid, int newMaxDepth, int newMaxCount) {
         checkLimits(newMaxDepth, newMaxCount);
