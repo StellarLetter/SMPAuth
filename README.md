@@ -124,9 +124,17 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
   用了别的账号或冒用该名字。处理：用支持 ZstdNet 内置验证的客户端并重新登录启动器；
   若确定要用离线身份，在断开界面点 ZstdNet 的“改用离线身份进入”（会删除该名字的保护条目、发离线 UUID），
   或由管理员删除 `config/zstdnet-premium-players.properties` 中对应条目。
+- **没装 ZstdNet 客户端 = 无法正版登录（独立服内置验证模式的固有限制）**：ZstdNet 的内置验证靠客户端回应
+  `zstdnet:auth` 登录查询并调用 Mojang `joinServer`；未装 ZstdNet 的客户端答不上来，ZstdNet 不会退回原版
+  加密登录，而是按 `premium_verification_mode` 处理（`strict` → `ZN-A03` 拒绝；`lenient` → 以**离线 UUID**进服）。
+  也就是说 vanilla 客户端可以进服，但不是“正版身份”。这是 ZstdNet 的设计取舍（它为了保证压缩而不开 AES 加密），
+  SMPAuth 无法在它之后补救。需要“未装 ZstdNet 也能正版登录”时只有改架构：用 Velocity 在线模式代理 +
+  ZstdNet Velocity 插件（vanilla 客户端走 Velocity 常规正版验证，ZstdNet 客户端走内置验证），或关闭
+  ZstdNet 的内置验证/压缩（后者会失去压缩收益），或修改 ZstdNet 源码让 raw 连接走原版在线验证。
 - **SMPAuth 身份按 UUID 绑定**：玩家“改用离线身份进入”后会得到另一个（离线）UUID，在 SMPAuth 看来是新身份，
   需要重新用邀请码或管理员 `/auth` 放行；原来的正版 UUID 档案（密钥/密码/邀请额度）不会转移，
-  这正是“阻止使用他人账号进入”的预期行为。
+  这正是“阻止使用他人账号进入”的预期行为。同一玩家若有时用 ZstdNet 客户端（正版 UUID）、有时不用（离线 UUID），
+  两份身份在 SMPAuth 里也互相独立。
 - 在 ZstdNet 内置验证下，`premium` 的判定由上面的 `VerifiedAccountCheck` 处理（见“正版记录”）。
 
 ## 登录世界与原位置
