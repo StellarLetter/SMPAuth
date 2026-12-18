@@ -31,6 +31,8 @@ import java.util.function.Predicate;
  *       {@code /invite create} 不带参数时按 {@code 0 0} 创建</li>
  *   <li>{@code /login <password>} —— 未认证玩家用密码登录</li>
  *   <li>{@code /set <password>} —— 已认证玩家设置/修改密码；待设置密码的玩家用它完成认证</li>
+ *   <li>{@code /invite-as <player> [<maxDepth> <maxCount>]} —— 仅服务器控制台/RCON；
+ *       等效于该玩家自己执行 {@code /invite create <maxDepth> <maxCount>}（不带参数时为 {@code 0 0}）</li>
  *   <li>{@code /auth [player]} —— 管理员放行（不带参数为放行自己）</li>
  *   <li>{@code /auth root <maxDepth> <maxCount>} —— 仅服务器控制台/RCON 可创建根邀请码</li>
  * </ul>
@@ -75,6 +77,17 @@ public final class AuthCommands {
                 .then(Commands.argument("code", StringArgument.word())
                         .executes(AuthCommands::redeemInvite))
                 .executes(AuthCommands::inviteStatus));
+
+        // 控制台/RCON 代玩家执行 /invite create：按目标玩家自己的邀请额度建码（创建者记为该玩家）。
+        dispatcher.register(Commands.literal("invite-as")
+                .requires(MANAGE)
+                .then(Commands.argument("player", StringArgument.word())
+                        .executes(context -> inviteAs(context, 0, 0))
+                        .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
+                                .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
+                                        .executes(context -> inviteAs(context,
+                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                IntegerArgument.getInteger(context, "maxCount")))))));
 
         dispatcher.register(Commands.literal("login")
                 .then(Commands.argument("password", StringArgument.greedyString())
@@ -142,11 +155,35 @@ public final class AuthCommands {
 
     /** 根邀请码只能由服务器控制台或 RCON 创建（游戏内 OP、命令方块一律拒绝）。 */
     private static boolean requireConsoleSource(CommandContext<CommandSourceStack> context) {
+        return requireConsoleSource(context, "根邀请码只能由服务器控制台或 RCON 创建。");
+    }
+
+    private static boolean requireConsoleSource(CommandContext<CommandSourceStack> context, String message) {
         if (isConsoleSource(context.getSource())) {
             return true;
         }
-        failure(context.getSource(), "根邀请码只能由服务器控制台或 RCON 创建。");
+        failure(context.getSource(), message);
         return false;
+    }
+
+    /** /invite-as：仅控制台/RCON，等效于目标玩家自己执行 /invite create。 */
+    private static int inviteAs(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requireConsoleSource(context, "/invite-as 只能由服务器控制台或 RCON 执行。")) {
+            return 0;
+        }
+        try {
+            success(context.getSource(), manager.adminCreateInviteAs(
+                    StringArgument.getString(context, "player"), maxDepth, maxCount));
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
     }
 
     private static int redeemInvite(CommandContext<CommandSourceStack> context) {

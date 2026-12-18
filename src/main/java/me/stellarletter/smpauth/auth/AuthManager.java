@@ -532,6 +532,50 @@ public final class AuthManager {
         }
     }
 
+    /**
+     * 服务器控制台/RCON 执行 /invite-as 的实现：等效于目标玩家自己执行
+     * {@code /invite create <maxDepth> <maxCount>}——走同一套额度检查与祖先链扣减，
+     * 新码的创建者、父码都记为该玩家。
+     *
+     * <p>目标在线时要求当前连接已完成认证（与该玩家自己输入命令一致）；目标离线时按档案判断，
+     * 只允许已完成过认证（已有凭据）的档案，同名多档案时要求改用 UUID。</p>
+     */
+    public String adminCreateInviteAs(String query, int maxDepth, int maxCount) {
+        UUID ownerUuid;
+        String ownerName;
+        ServerPlayer online = findOnlinePlayer(query);
+        if (online != null) {
+            ownerUuid = online.getUUID();
+            ownerName = online.getGameProfile().name();
+            if (!isAuthenticated(online)) {
+                throw new AuthException("玩家 " + ownerName + " 尚未完成认证，不能创建邀请码");
+            }
+        } else {
+            List<PlayerRecord> records = resolveRecords(query);
+            if (records.isEmpty()) {
+                throw new AuthException("找不到玩家档案或在线玩家：" + query);
+            }
+            if (records.size() > 1) {
+                throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
+            }
+            PlayerRecord record = records.get(0);
+            if (!record.hasCredential()) {
+                throw new AuthException("玩家 " + record.name + " 尚未完成认证，不能创建邀请码");
+            }
+            ownerUuid = UUID.fromString(record.uuid);
+            ownerName = record.name;
+        }
+        try {
+            InviteCode created = store.createChild(ownerUuid, maxDepth, maxCount);
+            SMPAuth.LOGGER.info("控制台/RCON 代 {}（{}）创建邀请码 {}（最大深度 {}，最大数量 {}）",
+                    ownerName, ownerUuid, AuthCrypto.formatCode(created.code), created.maxDepth, created.maxCount);
+            return "已代 " + ownerName + " 创建邀请码 " + AuthCrypto.formatCode(created.code)
+                    + "（最大深度 " + created.maxDepth + "，最大数量 " + created.maxCount + "）。";
+        } catch (AuthException e) {
+            throw new AuthException("无法代 " + ownerName + " 创建邀请码：" + e.getMessage());
+        }
+    }
+
     public int listInvites(ServerPlayer player) {
         if (!isAuthenticated(player)) {
             say(player, "请先完成认证。");
