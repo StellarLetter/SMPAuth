@@ -96,7 +96,9 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 
 ### 正版记录
 
-`premium` 在玩家第一次成功认证时写入一次，之后不再改写。判定规则（`VerifiedAccountCheck`）：
+`premium` 在玩家第一次成功认证时写入一次，之后不再改写。`config/smpauth/settings.properties` 里
+`premium-check=false` 时完全跳过下面的判定，`premium` 固定写 `false`（纯离线服务器用；默认 `true`）。
+开关为 `true` 时按 `VerifiedAccountCheck` 判定：
 
 1. 服务端 `usesAuthentication()` 为 true（原版在线模式）→ `true`。
 2. 否则，玩家 UUID **不等于**按名字计算的离线 UUID（`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`，
@@ -137,6 +139,30 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
   两份身份在 SMPAuth 里也互相独立。
 - 在 ZstdNet 内置验证下，`premium` 的判定由上面的 `VerifiedAccountCheck` 处理（见“正版记录”）。
 
+### 纯离线运行（关闭 ZstdNet / SMPAuth 的正版相关功能）
+
+如果想让服务器纯离线运行（所有人按名字派生的离线 UUID 进服，不做 Mojang 正版验证）：
+
+1. `server.properties`：`online-mode=false`。
+2. `config/zstdnet-server.properties`：`premium_verification=off`（不用内置正版验证）。
+   `premium_uuid_guard` / `premium_verification_mode` 随之不再生效；保留 `raw_client_fallback=true` 允许没装 ZstdNet 的客户端进服。
+   旧的正版名单 `config/zstdnet-premium-players.properties` 在关闭后不再使用（以后重新开启正版验证会再次生效；不想保留可删除）。
+3. SMPAuth：`config/smpauth/settings.properties` 写 `premium-check=false`（不进行正版判定，首次认证的 `premium` 固定为 `false`）。
+   SMPAuth 的邀请码/客户端密钥/密码认证与登录世界隔离照常工作。
+
+重启后：所有玩家都是离线身份；ZstdNet 客户端仍有压缩，未装 ZstdNet 的客户端也能进（raw 透传）；输入不会再有
+`ZN-A0x`、`zstdnet:auth` 查询或 `premium_uuid_guard` 拦截。
+
+> ⚠️ **切换为纯离线会改变每个人（原本正版进服的玩家）的 UUID**：Mojang 正版 UUID（如 `ExamplePlayer` 的
+> `00000000-0000-4000-8000-000000000001`）→ 名字派生的离线 UUID（`ExamplePlayer` → `045e329b-7e5d-37f5-95d4-8529d6698dbb`）。
+> 原正版 UUID 下的背包/位置/进度/统计、SMPAuth 档案、LuckPerms/领地等按 UUID 存的数据都不会被离线 UUID 加载，
+> 表现如同新号。切换前需要迁移这些数据（把 `world/players/data|stats|advancements|mc-worlds` 等目录里的
+> 正版 UUID 文件复制/改名为离线 UUID 文件，迁移 `config/smpauth/data.json` 的 UUID 键等），或者接受开新档。
+> 反向切换（离线→正版）同理。
+>
+> 纯离线时“阻止他人用同名账号进入”完全依赖 SMPAuth（邀请码 + 客户端密钥/密码），请妥善保管根邀请码与
+> `config/smpauth/data.json`。
+
 ## 登录世界与原位置
 
 - 世界组 `smpauth:login`、世界 `smpauth:login` 由 mod 在服务器启动时用 Worlds API 创建（超平坦）；世界组被设置为默认冒险模式并强制生效。
@@ -152,6 +178,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 |---|---|---|
 | 服务端认证数据 | 服务器目录 `config/smpauth/data.json` | 玩家档案（UUID、名字、正版标记、客户端密钥、密码哈希、绑定的邀请码、管理员、原位置等）与邀请码表 |
 | 客户端密钥缓存 | 客户端 `config/smpauth/client-keys.json` | `服务器地址|服务端玩家UUID` → Base64 密钥 |
+| 服务端设置 | 服务器 `config/smpauth/settings.properties` | `premium-check=true/false`：是否进行正版判定（默认 true；纯离线设为 false） |
 
 - 写入使用临时文件 + 原子替换；POSIX 环境会把权限设为 `rw-------`。数据文件损坏时会先改名为 `data.json.corrupt-<时间戳>` 留档，再以空库启动（所有人都需要邀请码/管理员放行，不会因此放行未授权玩家）。
 - **注意**：服务端的 `clientKey` 是明文保存的（挑战-响应验证需要服务端持有密钥）；请像保护服务器配置/密钥一样保护 `data.json`。客户端缓存同样是本地文件，拿到该文件的人可以冒用这台客户端。
@@ -186,7 +213,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 $env:JAVA_HOME='D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
-.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.0.1.jar
+.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.0.2.jar
 .\gradlew.bat test                # 单元测试（邀请码树/密码/哈希/持久化）
 .\gradlew.bat deployToTestServer  # 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
@@ -197,7 +224,7 @@ cd D:\COSMOS\SMP\mods\SMPAuth
 
 ### 已验证
 
-- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）。
+- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）；`AuthSettings`（默认开启并生成默认文件 / 关闭 / 无效值回落）。
 - 独立临时测试服（与本地测试服隔离，端口 25577）+ Minecraft 26.4 客户端实机：
   - 服务端启动、登录世界 `smpauth:login` 创建与复用、组件与 Mixin 正常加载。
   - 新玩家（OP，未认证）用 `/auth root 2 2` 创建根码 → 客户端 `/invite <码>` → 自动下发密钥 → 客户端收到并回执 → 数据落盘（`clientKey`、`inviteCode`、`premium=false`）→ 回到原世界。

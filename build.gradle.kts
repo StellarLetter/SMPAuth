@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.cosmos"
-version = "1.0.1"
+version = "1.0.2"
 base {
     archivesName = "SMPAuth"
 }

@@ -97,6 +97,7 @@ public final class AuthManager {
 
     private final MinecraftServer server;
     private final AuthStore store;
+    private final AuthSettings settings;
     private final LoginWorldService loginWorld;
     private final Map<UUID, Session> sessions = new HashMap<>();
     /** UUID → 已通过认证的 TCP 连接 */
@@ -104,14 +105,17 @@ public final class AuthManager {
 
     public AuthManager(MinecraftServer server) {
         this.server = server;
-        this.store = new AuthStore(server.getServerDirectory().resolve("config").resolve(SMPAuth.MOD_ID).resolve("data.json"));
+        java.nio.file.Path configDir = server.getServerDirectory().resolve("config").resolve(SMPAuth.MOD_ID);
+        this.store = new AuthStore(configDir.resolve("data.json"));
+        this.settings = AuthSettings.load(configDir.resolve(AuthSettings.FILE_NAME));
         this.loginWorld = new LoginWorldService(server);
     }
 
     public void start() {
         loginWorld.ensureSetup();
-        SMPAuth.LOGGER.info("SMPAuth 已启动：玩家档案 {} 个，邀请码 {} 张，登录世界 {}",
-                store.playerCount(), store.inviteCount(), LoginWorldService.WORLD_ID);
+        SMPAuth.LOGGER.info("SMPAuth 已启动：玩家档案 {} 个，邀请码 {} 张，登录世界 {}，正版判定 {}",
+                store.playerCount(), store.inviteCount(), LoginWorldService.WORLD_ID,
+                settings.premiumCheck() ? "开启" : "关闭（premium 固定为 false）");
     }
 
     public void stop() {
@@ -437,9 +441,10 @@ public final class AuthManager {
         PlayerRecord record = store.playerOrCreate(uuid, player.getGameProfile().name());
         long now = System.currentTimeMillis();
         if (record.premium == null) {
-            // 仅第一次成功认证时记录。不能只看 usesAuthentication()：ZstdNet 内置正版验证会把后端
-            // 强制切到离线模式，但正版玩家仍携带真实 Mojang UUID（非离线 UUID）。
-            record.premium = VerifiedAccountCheck.isVerified(
+            // 仅第一次成功认证时记录。premium-check=false 时完全跳过正版判定（纯离线服务器）。
+            // 开关打开时也不能只看 usesAuthentication()：ZstdNet 内置正版验证会把后端强制切到
+            // 离线模式，但正版玩家仍携带真实 Mojang UUID（非离线 UUID）。
+            record.premium = settings.premiumCheck() && VerifiedAccountCheck.isVerified(
                     server.usesAuthentication(), uuid, player.getGameProfile().name());
         }
         if (record.firstAuthAt == null) {
