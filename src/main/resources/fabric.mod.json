@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "smpauth",
+  "version": "${version}",
+  "name": "SMPAuth",
+  "description": "服务器安全认证：邀请码树 + 邀请者额度、客户端密钥缓存与挑战应答、密码兜底、管理员 /auth 放行；未认证玩家隔离在 Worlds 登录专用世界（独立世界组、空物品栏、冒险模式），认证后回到原位置。",
+  "authors": ["cosmos"],
+  "contact": {},
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.cosmos.smpauth.SMPAuth"],
+    "client": ["com.cosmos.smpauth.client.SMPAuthClient"]
+  },
+  "mixins": [
+    "smpauth.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "minecraft": "~26.4",
+    "java": ">=25"
+  },
+  "suggests": {
+    "mc-worlds": ">=2.3.8"
+  }
+}

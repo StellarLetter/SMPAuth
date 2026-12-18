@@ -1,0 +1,11 @@
+# Gradle / Loom
+.gradle/
+build/
+run/
+logs/
+.idea/
+*.iml
+.vscode/
+
+# Local test data
+*.log
