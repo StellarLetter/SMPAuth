@@ -3,7 +3,7 @@ plugins {
     id("java")
 }
 
-group = "com.cosmos"
+group = "me.stellarletter"
 version = "1.0.3"
 base {
     archivesName = "SMPAuth"

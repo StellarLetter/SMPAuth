@@ -9,8 +9,8 @@
   "license": "MIT",
   "environment": "*",
   "entrypoints": {
-    "main": ["com.cosmos.smpauth.SMPAuth"],
-    "client": ["com.cosmos.smpauth.client.SMPAuthClient"]
+    "main": ["me.stellarletter.smpauth.SMPAuth"],
+    "client": ["me.stellarletter.smpauth.client.SMPAuthClient"]
   },
   "mixins": [
     "smpauth.mixins.json"
