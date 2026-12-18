@@ -665,8 +665,13 @@ public final class AuthManager {
         return lines;
     }
 
-    /** 管理员提升玩家绑定邀请码的深度/数量上限；没有邀请码时授予并绑定一张个人根码。 */
-    public String adminRaiseQuota(String query, int newMaxDepth, int newMaxCount) {
+    /**
+     * 管理员提升玩家绑定邀请码的深度/数量上限；没有邀请码时授予并绑定一张个人根码。
+     *
+     * <p>个人根码属于“创建根邀请码”，按规则只能由服务器控制台/RCON 执行：
+     * 游戏内 OP 只能提升玩家已有邀请码的上限，不能通过本命令给无码玩家授予新的根码。</p>
+     */
+    public String adminRaiseQuota(String query, int newMaxDepth, int newMaxCount, boolean consoleSource) {
         List<PlayerRecord> records = resolveRecords(query);
         if (records.isEmpty()) {
             throw new AuthException("找不到玩家档案：" + query + "（可先用 /auth info 查询）");
@@ -676,6 +681,9 @@ public final class AuthManager {
         }
         PlayerRecord record = records.get(0);
         boolean hadCode = record.inviteCode != null;
+        if (!hadCode && !consoleSource) {
+            throw new AuthException("该玩家还没有邀请码；个人根邀请码只能由服务器控制台或 RCON 创建");
+        }
         InviteCode invite = store.adjustQuota(UUID.fromString(record.uuid), newMaxDepth, newMaxCount);
         if (!hadCode) {
             return "已为 " + record.name + " 授予个人邀请码 " + AuthCrypto.formatCode(invite.code)

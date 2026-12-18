@@ -6,9 +6,11 @@ import me.stellarletter.smpauth.crypto.AuthCrypto;
 import me.stellarletter.smpauth.data.AuthException;
 import me.stellarletter.smpauth.data.AuthStore;
 import me.stellarletter.smpauth.data.InviteCode;
+import me.stellarletter.smpauth.mixin.CommandSourceStackAccessor;
 import me.stellarletter.smpauth.ui.AuthChat;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
@@ -29,7 +31,7 @@ import java.util.function.Predicate;
  *   <li>{@code /login <password>} —— 未认证玩家用密码登录</li>
  *   <li>{@code /set <password>} —— 已认证玩家设置/修改密码；待设置密码的玩家用它完成认证</li>
  *   <li>{@code /auth [player]} —— 管理员放行（不带参数为放行自己）</li>
- *   <li>{@code /auth root <maxDepth> <maxCount>} —— 管理员创建根邀请码</li>
+ *   <li>{@code /auth root <maxDepth> <maxCount>} —— 仅服务器控制台/RCON 可创建根邀请码</li>
  * </ul>
  *
  * <p>注意：MC 26.4 的命令参数类型必须使用 {@code net.minecraft.commands.arguments} 下的
@@ -126,6 +128,21 @@ public final class AuthCommands {
             return false;
         }
         return true;
+    }
+
+    /** 命令是否由服务器控制台或 RCON 直接发出（命令方块、函数、玩家均不算）。 */
+    public static boolean isConsoleSource(CommandSourceStack source) {
+        CommandSource raw = ((CommandSourceStackAccessor) (Object) source).smpauth$getSource();
+        return AuthCommandPolicy.isConsoleSource(raw);
+    }
+
+    /** 根邀请码只能由服务器控制台或 RCON 创建（游戏内 OP、命令方块一律拒绝）。 */
+    private static boolean requireConsoleSource(CommandContext<CommandSourceStack> context) {
+        if (isConsoleSource(context.getSource())) {
+            return true;
+        }
+        failure(context.getSource(), "根邀请码只能由服务器控制台或 RCON 创建。");
+        return false;
     }
 
     private static int redeemInvite(CommandContext<CommandSourceStack> context) {
@@ -271,7 +288,8 @@ public final class AuthCommands {
             String feedback = manager.adminRaiseQuota(
                     StringArgument.getString(context, "target"),
                     IntegerArgument.getInteger(context, "maxDepth"),
-                    IntegerArgument.getInteger(context, "maxCount"));
+                    IntegerArgument.getInteger(context, "maxCount"),
+                    isConsoleSource(context.getSource()));
             success(context.getSource(), feedback);
             return 1;
         } catch (AuthException e) {
@@ -325,7 +343,7 @@ public final class AuthCommands {
             failure(context.getSource(), "认证模块未加载。");
             return 0;
         }
-        if (!requirePrivilegedSource(context, manager)) {
+        if (!requireConsoleSource(context)) {
             return 0;
         }
         try {

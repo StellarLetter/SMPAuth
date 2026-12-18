@@ -1,5 +1,8 @@
 package me.stellarletter.smpauth.auth;
 
+import net.minecraft.commands.CommandSource;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.rcon.RconConsoleSource;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,5 +34,32 @@ class AuthCommandPolicyTest {
         assertFalse(AuthCommandPolicy.isAllowedWhilePending(""));
         assertFalse(AuthCommandPolicy.isAllowedWhilePending("   "));
         assertFalse(AuthCommandPolicy.isAllowedWhilePending(null));
+    }
+
+    @Test
+    void onlyServerConsoleAndRconCountAsConsoleSources() {
+        assertTrue(AuthCommandPolicy.isConsoleSource(new RconConsoleSource(null)));
+        assertFalse(AuthCommandPolicy.isConsoleSource(CommandSource.NULL));
+        assertFalse(AuthCommandPolicy.isConsoleSource(new CommandSource() {
+            @Override
+            public void sendSystemMessage(Component component) {
+            }
+
+            @Override
+            public boolean acceptsSuccess() {
+                return false;
+            }
+
+            @Override
+            public boolean acceptsFailure() {
+                return false;
+            }
+
+            @Override
+            public boolean shouldInformAdmins() {
+                return false;
+            }
+        }));
+        assertFalse(AuthCommandPolicy.isConsoleSource(null));
     }
 }

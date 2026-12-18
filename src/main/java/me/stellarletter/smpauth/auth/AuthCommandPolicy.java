@@ -1,5 +1,9 @@
 package me.stellarletter.smpauth.auth;
 
+import net.minecraft.commands.CommandSource;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.rcon.RconConsoleSource;
+
 import java.util.Locale;
 import java.util.Set;
 
@@ -33,5 +37,16 @@ public final class AuthCommandPolicy {
             end++;
         }
         return PENDING_ALLOWED.contains(command.substring(0, end).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 原始命令来源是否为服务器控制台或 RCON。
+     *
+     * <p>只有 {@link MinecraftServer}（专用服务端控制台）与 {@link RconConsoleSource}（RCON）返回 true；
+     * 玩家、命令方块、函数/数据包里的命令都返回 false。调用方必须传命令源栈的<strong>原始</strong>
+     * source（不能用 {@code getPlayer() == null} 判断：命令方块和 {@code /execute as} 改实体后玩家也为 null）。</p>
+     */
+    public static boolean isConsoleSource(CommandSource source) {
+        return source instanceof MinecraftServer || source instanceof RconConsoleSource;
     }
 }
