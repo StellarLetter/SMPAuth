@@ -741,7 +741,7 @@ public final class AuthManager {
         return false;
     }
 
-    private boolean isAuthenticated(ServerPlayer player) {
+    public boolean isAuthenticated(ServerPlayer player) {
         Connection conn = connectionOf(player);
         return conn != null && authenticated.get(player.getUUID()) == conn;
     }

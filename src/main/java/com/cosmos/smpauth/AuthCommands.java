@@ -1,5 +1,6 @@
 package com.cosmos.smpauth;
 
+import com.cosmos.smpauth.auth.AuthCommandPolicy;
 import com.cosmos.smpauth.auth.AuthManager;
 import com.cosmos.smpauth.crypto.AuthCrypto;
 import com.cosmos.smpauth.data.AuthException;
@@ -18,8 +19,6 @@ import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.PermissionProviderCheck;
 import net.minecraft.server.permissions.Permissions;
 
-import java.util.Locale;
-import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -46,28 +45,15 @@ public final class AuthCommands {
     private static final Predicate<CommandSourceStack> MANAGE =
             new PermissionProviderCheck<CommandSourceStack>(MANAGE_CHECK);
 
-    /** 未认证玩家仍可执行（或至少交给命令处理器做权限判断）的命令名。 */
-    private static final Set<String> PENDING_ALLOWED = Set.of("invite", "login", "set", "auth");
-
     private AuthCommands() {
     }
 
+    /**
+     * 未认证玩家的命令门禁：只放行 invite / login / set；/auth 不在白名单，
+     * 未认证玩家（包括 OP）也不能用。
+     */
     public static boolean isAllowedWhilePending(String rawCommand) {
-        if (rawCommand == null) {
-            return false;
-        }
-        String command = rawCommand.trim();
-        while (command.startsWith("/")) {
-            command = command.substring(1);
-        }
-        if (command.isEmpty()) {
-            return false;
-        }
-        int end = 0;
-        while (end < command.length() && !Character.isWhitespace(command.charAt(end))) {
-            end++;
-        }
-        return PENDING_ALLOWED.contains(command.substring(0, end).toLowerCase(Locale.ROOT));
+        return AuthCommandPolicy.isAllowedWhilePending(rawCommand);
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
@@ -113,6 +99,22 @@ public final class AuthCommands {
 
     private static void success(CommandSourceStack source, String message) {
         source.sendSuccess(() -> Component.literal("[认证] " + message), false);
+    }
+
+    /**
+     * /auth 只允许「已认证的 OP 玩家」或「控制台/命令方块」执行。
+     * 未认证玩家即使有 OP 权限也不能使用 /auth（防止在登录世界自己放行自己）。
+     */
+    private static boolean requirePrivilegedSource(CommandContext<CommandSourceStack> context, AuthManager manager) {
+        ServerPlayer sourcePlayer = context.getSource().getPlayer();
+        if (sourcePlayer == null) {
+            return true; // 服务器控制台 / RCON / 命令方块
+        }
+        if (!manager.isAuthenticated(sourcePlayer)) {
+            failure(context.getSource(), "请先完成认证。");
+            return false;
+        }
+        return true;
     }
 
     private static int redeemInvite(CommandContext<CommandSourceStack> context) {
@@ -241,6 +243,9 @@ public final class AuthCommands {
             failure(context.getSource(), "认证模块未加载。");
             return 0;
         }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
         try {
             String feedback = manager.approve(target, context.getSource().getTextName());
             success(context.getSource(), feedback);
@@ -255,6 +260,9 @@ public final class AuthCommands {
         AuthManager manager = manager(context);
         if (manager == null) {
             failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
             return 0;
         }
         try {
