@@ -27,7 +27,8 @@ import java.util.function.Predicate;
  * 命令：
  * <ul>
  *   <li>{@code /invite <code>} —— 未认证玩家兑换邀请码</li>
- *   <li>{@code /invite create <maxDepth> <maxCount>} / {@code /invite list} / {@code /invite revoke <code>} —— 已认证玩家管理自己创建的邀请码</li>
+ *   <li>{@code /invite create [<maxDepth> <maxCount>]} / {@code /invite list} / {@code /invite revoke <code>} —— 已认证玩家管理自己创建的邀请码；
+ *       {@code /invite create} 不带参数时按 {@code 0 0} 创建</li>
  *   <li>{@code /login <password>} —— 未认证玩家用密码登录</li>
  *   <li>{@code /set <password>} —— 已认证玩家设置/修改密码；待设置密码的玩家用它完成认证</li>
  *   <li>{@code /auth [player]} —— 管理员放行（不带参数为放行自己）</li>
@@ -61,9 +62,12 @@ public final class AuthCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("invite")
                 .then(Commands.literal("create")
+                        .executes(context -> createInvite(context, 0, 0))
                         .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
                                 .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
-                                        .executes(AuthCommands::createInvite))))
+                                        .executes(context -> createInvite(context,
+                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                IntegerArgument.getInteger(context, "maxCount"))))))
                 .then(Commands.literal("list").executes(AuthCommands::listInvites))
                 .then(Commands.literal("revoke")
                         .then(Commands.argument("code", StringArgument.word())
@@ -159,7 +163,7 @@ public final class AuthCommands {
         return manager.redeemInvite(player, StringArgument.getString(context, "code"));
     }
 
-    private static int createInvite(CommandContext<CommandSourceStack> context) {
+    private static int createInvite(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount) {
         ServerPlayer player = context.getSource().getPlayer();
         if (player == null) {
             failure(context.getSource(), "只能在游戏内使用。");
@@ -170,9 +174,7 @@ public final class AuthCommands {
             failure(context.getSource(), "认证模块未加载。");
             return 0;
         }
-        return manager.createInvite(player,
-                IntegerArgument.getInteger(context, "maxDepth"),
-                IntegerArgument.getInteger(context, "maxCount"));
+        return manager.createInvite(player, maxDepth, maxCount);
     }
 
     private static int listInvites(CommandContext<CommandSourceStack> context) {

@@ -576,7 +576,7 @@ public final class AuthManager {
                 say(player, "你绑定的邀请码：" + AuthStore.describe(invite));
             }
         }
-        say(player, "命令：/invite <邀请码> 兑换；/invite create <深度> <数量> 创建子码；/invite list；/invite revoke <邀请码>。");
+        say(player, "命令：/invite <邀请码> 兑换；/invite create [<深度> <数量>] 创建子码（不带参数时为 0 0）；/invite list；/invite revoke <邀请码>。");
         return 1;
     }
 
