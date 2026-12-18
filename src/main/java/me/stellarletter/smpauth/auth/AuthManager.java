@@ -9,6 +9,7 @@ import me.stellarletter.smpauth.data.PlayerRecord;
 import me.stellarletter.smpauth.mixin.ServerCommonPacketListenerImplAccessor;
 import me.stellarletter.smpauth.net.AuthChallengePayload;
 import me.stellarletter.smpauth.net.AuthKeyPayload;
+import me.stellarletter.smpauth.ui.AuthChat;
 import me.stellarletter.smpauth.ui.AuthDialogs;
 import dev.wroud.mc.worlds.McWorld;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -984,7 +985,7 @@ public final class AuthManager {
     }
 
     private static void say(ServerPlayer player, String message) {
-        player.sendSystemMessage(Component.literal("[认证] " + message));
+        player.sendSystemMessage(AuthChat.prefixed(message));
     }
 
     /** 通过访问器 mixin 拿到监听器底层的 TCP 连接对象。 */

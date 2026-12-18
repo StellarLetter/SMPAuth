@@ -6,6 +6,7 @@ import me.stellarletter.smpauth.crypto.AuthCrypto;
 import me.stellarletter.smpauth.data.AuthException;
 import me.stellarletter.smpauth.data.AuthStore;
 import me.stellarletter.smpauth.data.InviteCode;
+import me.stellarletter.smpauth.ui.AuthChat;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
@@ -13,7 +14,6 @@ import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.PermissionProviderCheck;
@@ -105,11 +105,11 @@ public final class AuthCommands {
     }
 
     private static void failure(CommandSourceStack source, String message) {
-        source.sendFailure(Component.literal("[认证] " + message));
+        source.sendFailure(AuthChat.prefixed(message));
     }
 
     private static void success(CommandSourceStack source, String message) {
-        source.sendSuccess(() -> Component.literal("[认证] " + message), false);
+        source.sendSuccess(() -> AuthChat.prefixed(message), false);
     }
 
     /**
@@ -238,7 +238,7 @@ public final class AuthCommands {
             return 0;
         }
         for (String line : manager.adminDescribePlayer(StringArgument.getString(context, "target"))) {
-            context.getSource().sendSuccess(() -> Component.literal("[认证] " + line), false);
+            context.getSource().sendSuccess(() -> AuthChat.prefixed(line), false);
         }
         return 1;
     }
@@ -253,7 +253,7 @@ public final class AuthCommands {
             return 0;
         }
         for (String line : manager.adminDescribeInvite(StringArgument.getString(context, "code"))) {
-            context.getSource().sendSuccess(() -> Component.literal("[认证] " + line), false);
+            context.getSource().sendSuccess(() -> AuthChat.prefixed(line), false);
         }
         return 1;
     }

@@ -69,6 +69,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 - 创建子码时：`0 ≤ 子深度 ≤ 父码深度−1`，`0 ≤ 子数量 ≤ 父码数量`。数量为 0 或深度为 0 的码仍可用于绑定/进服，但持有者不能再创建子码。
 - 撤销只允许针对自己创建、尚未被兑换的码；撤销后父码的剩余额度 +1。
 - 邀请码格式为 12 位（字符表去掉了 `I/O/0/1`），展示为 `XXXX-XXXX-XXXX`，约 60 bit 随机性。创建者、父码、兑换者和额度都会落盘。
+- **聊天里的邀请码可点击复制**：`/invite create`、`/invite list`、`/invite`、`/invite revoke`、`/auth root`、`/auth info`、`/auth code`、`/auth quota` 等提示中的邀请码显示为青色下划线，鼠标悬停提示“点击复制邀请码”，点击即把带连字符的展示格式复制到剪贴板（`/invite` 与对话框都接受带连字符的码）。点击复制用的是原版聊天组件自带的 `CopyToClipboard` 点击事件、随服务端消息下发，**玩家不需要安装本 mod 的客户端部分**；控制台/RCON 输出仍是同样的纯文本（无法点击）。
 
 ## 认证流程
 
@@ -231,7 +232,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 $env:JAVA_HOME='D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
-.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.1.0.jar
+.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.1.1.jar
 .\gradlew.bat test                # 单元测试（邀请码树/密码/哈希/持久化）
 .\gradlew.bat deployToTestServer  # 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
@@ -242,7 +243,7 @@ cd D:\COSMOS\SMP\mods\SMPAuth
 
 ### 已验证
 
-- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）；`AuthSettings`（默认开启并生成默认文件 / 关闭 / 无效值回落）；`AuthCommandPolicy`（未认证白名单只含 invite/login/set，`/auth` 及其子命令被拒）；`AuthStoreAdminQuotaTest`（提升已有码的深度/数量与剩余名额、不得降低、无邀请码时授予个人码、越界/不存在、重启持久化）。
+- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）；`AuthSettings`（默认开启并生成默认文件 / 关闭 / 无效值回落）；`AuthCommandPolicy`（未认证白名单只含 invite/login/set，`/auth` 及其子命令被拒）；`AuthStoreAdminQuotaTest`（提升已有码的深度/数量与剩余名额、不得降低、无邀请码时授予个人码、越界/不存在、重启持久化）；`AuthChatTest`（邀请码片段带 `CopyToClipboard` 点击事件与悬停提示、一条消息多张码都可点击、UUID/小写/超长串/非法字符不被误识别）。
 - 独立临时测试服（与本地测试服隔离，端口 25577）+ Minecraft 26.4 客户端实机：
   - 服务端启动、登录世界 `smpauth:login` 创建与复用、组件与 Mixin 正常加载。
   - 未认证 OP 在登录世界输入 `/auth` 被拦截（界面提示“请先完成认证”，`data.json` 无审批/密钥）；随后由 RCON 控制台执行 `/auth root 1 1` 成功创建根码 → 客户端 `/invite <码>` → 自动下发密钥 → 客户端收到并回执 → 数据落盘（`clientKey`、`inviteCode`、`premium=false`）→ 回到原世界。
