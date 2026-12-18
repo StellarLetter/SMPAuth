@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "me.stellarletter"
-version = "1.0.3"
+version = "1.1.0"
 base {
     archivesName = "SMPAuth"
 }

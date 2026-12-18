@@ -276,6 +276,65 @@ public final class AuthStore {
         return list;
     }
 
+    /** 按玩家名（忽略大小写）查找所有档案；同一个名字可能同时存在正版/离线两个 UUID 的旧档案。 */
+    public synchronized List<PlayerRecord> playersByName(String name) {
+        List<PlayerRecord> matches = new ArrayList<>();
+        if (name == null) {
+            return matches;
+        }
+        for (PlayerRecord record : data.players.values()) {
+            if (record.name != null && record.name.equalsIgnoreCase(name)) {
+                matches.add(record);
+            }
+        }
+        return matches;
+    }
+
+    /**
+     * 管理员提升玩家的邀请能力。
+     *
+     * <p>玩家已绑定邀请码：只允许把该码的 {@code maxDepth}/{@code maxCount} 调到不小于当前值；
+     * 数量上限增加多少，{@code remaining} 就同步增加多少（已用掉的名额保持不变）。已有子码各自的
+     * 深度/数量上限不受影响。玩家没有绑定邀请码（例如经 /auth 放行）时，创建一张管理员授予的根码并直接绑定给该玩家。</p>
+     */
+    public synchronized InviteCode adjustQuota(UUID playerUuid, int newMaxDepth, int newMaxCount) {
+        checkLimits(newMaxDepth, newMaxCount);
+        PlayerRecord record = data.players.get(playerUuid.toString());
+        if (record == null) {
+            throw new AuthException("玩家档案不存在");
+        }
+        if (record.inviteCode == null) {
+            long now = System.currentTimeMillis();
+            InviteCode granted = newCode(null, null, newMaxDepth, newMaxCount, true, now);
+            granted.owner = record.uuid;
+            granted.ownerName = record.name;
+            granted.redeemedAt = now;
+            data.invites.put(granted.code, granted);
+            record.inviteCode = granted.code;
+            save();
+            return granted;
+        }
+        InviteCode invite = data.invites.get(record.inviteCode);
+        if (invite == null) {
+            throw new AuthException("绑定的邀请码记录缺失");
+        }
+        if (invite.revoked) {
+            throw new AuthException("绑定的邀请码已被撤销，无法调整额度");
+        }
+        if (newMaxDepth < invite.maxDepth || newMaxCount < invite.maxCount) {
+            throw new AuthException("只能提升，不能降低：当前深度 " + invite.maxDepth + "、数量 " + invite.maxCount);
+        }
+        if (newMaxDepth == invite.maxDepth && newMaxCount == invite.maxCount) {
+            throw new AuthException("新的深度和数量与当前相同");
+        }
+        int countIncrease = newMaxCount - invite.maxCount;
+        invite.maxDepth = newMaxDepth;
+        invite.maxCount = newMaxCount;
+        invite.remaining = Math.min(newMaxCount, invite.remaining + countIncrease);
+        save();
+        return invite;
+    }
+
     private InviteCode newCode(String parent, String creator, int maxDepth, int maxCount, boolean root, long now) {
         InviteCode code = new InviteCode();
         code.code = uniqueCode();

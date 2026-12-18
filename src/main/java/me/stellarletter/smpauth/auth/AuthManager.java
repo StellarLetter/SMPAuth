@@ -24,6 +24,10 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.Vec3;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -51,6 +55,8 @@ public final class AuthManager {
     private static final long MIN_ATTEMPT_INTERVAL_MS = 500L;
     private static final int MAX_FAILURES = 5;
     private static final long LOCK_MS = 60_000L;
+    private static final DateTimeFormatter ADMIN_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private enum Stage {
         /** 还没被送进登录世界 */
@@ -571,6 +577,186 @@ public final class AuthManager {
         }
         say(player, "命令：/invite <邀请码> 兑换；/invite create <深度> <数量> 创建子码；/invite list；/invite revoke <邀请码>。");
         return 1;
+    }
+
+    /**
+     * 管理员查看玩家认证状态。query 可以是玩家名（忽略大小写，可能匹配多个旧档案）或 UUID。
+     * 不输出客户端密钥/密码哈希本身，只显示是否已设置。
+     */
+    public List<String> adminDescribePlayer(String query) {
+        List<String> lines = new ArrayList<>();
+        List<PlayerRecord> records = resolveRecords(query);
+        if (records.isEmpty()) {
+            ServerPlayer online = findOnlinePlayer(query);
+            if (online != null) {
+                lines.add("玩家 " + online.getGameProfile().name() + "（UUID " + online.getUUID()
+                        + "）：在线，但尚无认证档案（" + onlineState(online.getUUID()) + "）。");
+            } else {
+                lines.add("未找到玩家档案或在线玩家：" + query);
+            }
+            return lines;
+        }
+        for (int i = 0; i < records.size(); i++) {
+            PlayerRecord record = records.get(i);
+            if (records.size() > 1) {
+                lines.add("同名档案 " + (i + 1) + "/" + records.size() + "（可用 UUID 精确查询）");
+            }
+            lines.add("玩家 " + record.name + "（UUID " + record.uuid + "）");
+            lines.add("在线状态：" + onlineState(UUID.fromString(record.uuid)));
+            StringBuilder credentials = new StringBuilder();
+            if (record.clientKey != null) {
+                credentials.append("客户端密钥=有");
+            }
+            if (record.password != null) {
+                if (credentials.length() > 0) {
+                    credentials.append("，");
+                }
+                credentials.append("密码=有");
+            }
+            if (credentials.length() == 0) {
+                credentials.append("无凭据（尚未完成认证）");
+            }
+            lines.add("凭据：" + credentials);
+            String premium = record.premium == null
+                    ? "未记录（尚未完成首次认证）"
+                    : String.valueOf(record.premium) + (settings.premiumCheck() ? "" : "（正版判定已关闭）");
+            lines.add("正版标记：" + premium);
+            if (record.inviteCode == null) {
+                lines.add("绑定邀请码：无（没有邀请额度）");
+            } else {
+                InviteCode invite = store.invite(record.inviteCode);
+                lines.add("绑定邀请码：" + (invite == null
+                        ? record.inviteCode + "（记录缺失）"
+                        : AuthStore.describe(invite)));
+            }
+            lines.add("管理员放行：" + (record.approvedBy == null ? "无" : record.approvedBy));
+            lines.add("时间：首次出现 " + formatTime(record.firstSeen)
+                    + " / 首次认证 " + formatTime(record.firstAuthAt)
+                    + " / 最近认证 " + formatTime(record.lastAuthAt));
+        }
+        return lines;
+    }
+
+    /** 管理员查看某张邀请码的详细状态；query 为邀请码（可带连字符）。 */
+    public List<String> adminDescribeInvite(String rawCode) {
+        List<String> lines = new ArrayList<>();
+        String normalized = AuthCrypto.normalizeCode(rawCode);
+        if (normalized == null) {
+            lines.add("邀请码格式不正确（应为 12 位字母数字，可带连字符）");
+            return lines;
+        }
+        InviteCode invite = store.invite(normalized);
+        if (invite == null) {
+            lines.add("邀请码不存在：" + AuthCrypto.formatCode(normalized));
+            return lines;
+        }
+        lines.add("邀请码 " + AuthCrypto.formatCode(invite.code));
+        lines.add("类型：" + (invite.root ? "根邀请码" : "子邀请码"));
+        lines.add("深度上限 " + invite.maxDepth + " / 数量上限 " + invite.maxCount + " / 剩余名额 " + invite.remaining);
+        String status = invite.revoked ? "已撤销" : invite.owner == null ? "未使用" : "已被绑定";
+        lines.add("状态：" + status + (invite.owner == null ? "" : "（" + invite.ownerName + "，" + invite.owner + "）"));
+        lines.add("创建者：" + (invite.creator == null ? "管理员/系统" : displayName(invite.creator))
+                + " / 父码：" + (invite.parent == null ? "无" : AuthCrypto.formatCode(invite.parent)));
+        lines.add("创建时间 " + formatTime(invite.createdAt) + " / 兑换时间 " + formatTime(invite.redeemedAt));
+        if (invite.owner != null) {
+            lines.add("持有者在线状态：" + onlineState(UUID.fromString(invite.owner)));
+        }
+        return lines;
+    }
+
+    /** 管理员提升玩家绑定邀请码的深度/数量上限；没有邀请码时授予并绑定一张个人根码。 */
+    public String adminRaiseQuota(String query, int newMaxDepth, int newMaxCount) {
+        List<PlayerRecord> records = resolveRecords(query);
+        if (records.isEmpty()) {
+            throw new AuthException("找不到玩家档案：" + query + "（可先用 /auth info 查询）");
+        }
+        if (records.size() > 1) {
+            throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
+        }
+        PlayerRecord record = records.get(0);
+        boolean hadCode = record.inviteCode != null;
+        InviteCode invite = store.adjustQuota(UUID.fromString(record.uuid), newMaxDepth, newMaxCount);
+        if (!hadCode) {
+            return "已为 " + record.name + " 授予个人邀请码 " + AuthCrypto.formatCode(invite.code)
+                    + "（深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
+                    + "，剩余名额 " + invite.remaining + "）。";
+        }
+        return "已将 " + record.name + " 的邀请码 " + AuthCrypto.formatCode(invite.code)
+                + " 上限提升为 深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
+                + "（剩余名额 " + invite.remaining + "）。";
+    }
+
+    private List<PlayerRecord> resolveRecords(String query) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        String trimmed = query.trim();
+        try {
+            UUID uuid = UUID.fromString(trimmed);
+            PlayerRecord record = store.player(uuid);
+            return record == null ? List.of() : List.of(record);
+        } catch (IllegalArgumentException ignored) {
+            return store.playersByName(trimmed);
+        }
+    }
+
+    private ServerPlayer findOnlinePlayer(String query) {
+        if (query == null) {
+            return null;
+        }
+        String trimmed = query.trim();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.getGameProfile().name().equalsIgnoreCase(trimmed)
+                    || player.getUUID().toString().equalsIgnoreCase(trimmed)) {
+                return player;
+            }
+        }
+        return null;
+    }
+
+    private String displayName(String uuidString) {
+        PlayerRecord record = store.player(UUID.fromString(uuidString));
+        return record == null ? uuidString : record.name + "（" + uuidString + "）";
+    }
+
+    private String onlineState(UUID uuid) {
+        ServerPlayer online = null;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.getUUID().equals(uuid)) {
+                online = player;
+                break;
+            }
+        }
+        if (online == null) {
+            return "离线";
+        }
+        if (isAuthenticated(online)) {
+            return "在线·已认证";
+        }
+        Session session = sessions.get(uuid);
+        if (session != null && session.connection == connectionOf(online)) {
+            return "在线·未认证（" + stageLabel(session.stage) + "）";
+        }
+        return "在线·未认证";
+    }
+
+    private static String stageLabel(Stage stage) {
+        return switch (stage) {
+            case QUEUED -> "排队等待进入登录世界";
+            case MOVING -> "正在进入登录世界";
+            case CHALLENGE -> "等待客户端认证应答";
+            case INVITE -> "等待输入邀请码";
+            case PASSWORD -> "等待输入密码";
+            case SET_PASSWORD -> "等待设置密码";
+            case ISSUING_KEY -> "正在下发客户端密钥";
+            case WAITING_ADMIN -> "等待管理员放行";
+        };
+    }
+
+    private static String formatTime(Long epochMs) {
+        return epochMs == null
+                ? "无"
+                : ADMIN_TIME.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()));
     }
 
     public int login(ServerPlayer player, String password) {

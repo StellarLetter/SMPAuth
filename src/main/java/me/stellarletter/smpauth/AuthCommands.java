@@ -85,6 +85,17 @@ public final class AuthCommands {
                         .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
                                 .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
                                         .executes(AuthCommands::createRoot))))
+                .then(Commands.literal("info")
+                        .then(Commands.argument("target", StringArgument.word())
+                                .executes(AuthCommands::adminInfo)))
+                .then(Commands.literal("code")
+                        .then(Commands.argument("code", StringArgument.word())
+                                .executes(AuthCommands::adminCode)))
+                .then(Commands.literal("quota")
+                        .then(Commands.argument("target", StringArgument.word())
+                                .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
+                                        .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
+                                                .executes(AuthCommands::adminQuota)))))
                 .then(Commands.argument("player", EntityArgument.player())
                         .executes(AuthCommands::approveOther)));
     }
@@ -215,6 +226,58 @@ public final class AuthCommands {
             return 0;
         }
         return manager.setPassword(player, StringArgument.getString(context, "password"));
+    }
+
+    private static int adminInfo(CommandContext<CommandSourceStack> context) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
+        for (String line : manager.adminDescribePlayer(StringArgument.getString(context, "target"))) {
+            context.getSource().sendSuccess(() -> Component.literal("[认证] " + line), false);
+        }
+        return 1;
+    }
+
+    private static int adminCode(CommandContext<CommandSourceStack> context) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
+        for (String line : manager.adminDescribeInvite(StringArgument.getString(context, "code"))) {
+            context.getSource().sendSuccess(() -> Component.literal("[认证] " + line), false);
+        }
+        return 1;
+    }
+
+    private static int adminQuota(CommandContext<CommandSourceStack> context) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
+        try {
+            String feedback = manager.adminRaiseQuota(
+                    StringArgument.getString(context, "target"),
+                    IntegerArgument.getInteger(context, "maxDepth"),
+                    IntegerArgument.getInteger(context, "maxCount"));
+            success(context.getSource(), feedback);
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
     }
 
     private static int approveSelf(CommandContext<CommandSourceStack> context) {
