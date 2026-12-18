@@ -17,7 +17,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 | 最大深度/最大数量，任意为 0 即不可继续邀请 | 码的 `maxDepth` 是“还能往下传几层”，`maxCount` 是“持有者最多能直接创建多少张子码”；任一为 0 时持有者不能再创建子码。子码深度 ≤ 父码深度−1，子码数量 ≤ 父码数量 |
 | 进服先输入邀请码，绑定该 ID | 新玩家在登录世界通过对话框或 `/invite <码>` 输入邀请码；验证通过即与 UUID 永久绑定 |
 | 首次连接生成随机密钥缓存在客户端 | 客户端在线时，认证成功/管理员放行后服务端生成 32 字节随机密钥（256 bit），通过自定义载荷下发；客户端存到 `config/smpauth/client-keys.json` 并回执，回执后才算生效 |
-| 正版玩家额外记录为正版（仅第一次） | 首次成功认证时把 `premium = server.usesAuthentication()` 写入档案，之后不再修改（要求服务器 `online-mode=true` 才会记录为 true） |
+| 正版玩家额外记录为正版（仅第一次） | 首次成功认证时把 `premium` 写入档案，之后不再修改。判定：后端在线模式直接为 true；后端被 ZstdNet/代理切成离线时，玩家 UUID 不等于按名字算出的离线 UUID（即来自认证层的真实 UUID）也算 true |
 | 首次登录没装客户端则要求设置密码，后续先输入密码 | 未检测到客户端时，邀请码/管理员放行通过后弹出“设置密码”对话框；以后进服弹出密码对话框或用 `/login <密码>`。密码为 PBKDF2-HMAC-SHA256（210,000 次迭代、随机 16 字节盐） |
 | 管理员 `/auth [玩家]` 放行，有客户端则自动拿到密钥缓存 | `/auth`（放行自己）或 `/auth <玩家>`；在线且装了本 mod 客户端时自动下发新密钥并等待客户端回执；无客户端时要求设置密码（已有密码则直接放行） |
 | 登录后可 `/set` 设置密码 | `/set <密码>`：已认证玩家设置/修改密码；待设置密码的玩家用它完成认证 |
@@ -96,8 +96,38 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 
 ### 正版记录
 
-`premium` 在玩家第一次成功认证时写入一次：`true` 当且仅当当时服务器 `usesAuthentication()` 为 true（`online-mode=true`）。
-之后的认证不会改写这个字段。离线模式（`online-mode=false`）服务器会记录为 `false`。
+`premium` 在玩家第一次成功认证时写入一次，之后不再改写。判定规则（`VerifiedAccountCheck`）：
+
+1. 服务端 `usesAuthentication()` 为 true（原版在线模式）→ `true`。
+2. 否则，玩家 UUID **不等于**按名字计算的离线 UUID（`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`，
+   即原版 `UUIDUtil.createOfflinePlayerUUID`）→ `true`。这覆盖 ZstdNet 内置正版验证、Velocity/BungeeCord
+   转发真实 UUID、Yggdrasil 等情况：这些场景下后端虽然是离线模式，但正版/受信档案带的是真实 Mojang UUID（v4），
+   而离线身份（包括 ZstdNet 的 lenient 回落和“改用离线身份进入”）拿到的是离线 UUID（v3）。
+3. 其余情况 → `false`。
+
+> 说明：旧版本（1.0.0）只看 `usesAuthentication()`，在 ZstdNet 下会把正版玩家误记为 `false`；1.0.1 已修正。
+> 该字段只在首次认证时写入，已存在的档案不会被回溯修改。
+
+### 与 ZstdNet 内置正版验证共存（重要）
+
+ZstdNet（`zstdnet-server.properties` 的 `premium_verification=auto`）在服务器启动后会把后端
+`server.setUsesAuthentication(false)`，然后用登录阶段的 `zstdnet:auth` 自定义查询向客户端要
+Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UUID，验证不通过按
+`premium_verification_mode` / `premium_uuid_guard` 处理。
+
+- **ZstdNet 的 `ZN-A0x`（如 `ZN-A04`）断开提示不是 SMPAuth 发出的**：它发生在登录阶段，
+  早于 Fabric 触发 `QUERY_START` 和 SMPAuth 的 `JOIN`，此时 SMPAuth 还没有看到这个玩家。
+  `ZN-A04` 的意思是：该名字以前正版验证通过过（记录在 `config/zstdnet-premium-players.properties`），
+  但本次 `https://sessionserver.mojang.com` 的 `hasJoined` 返回 204（session not confirmed），
+  ZstdNet 为防止离线身份加载不到正版 UUID 的存档而拒绝。
+- 常见原因：客户端没装/没加载 ZstdNet 客户端（无法回应 `zstdnet:auth` 查询）、启动器会话过期/以离线方式启动、
+  用了别的账号或冒用该名字。处理：用支持 ZstdNet 内置验证的客户端并重新登录启动器；
+  若确定要用离线身份，在断开界面点 ZstdNet 的“改用离线身份进入”（会删除该名字的保护条目、发离线 UUID），
+  或由管理员删除 `config/zstdnet-premium-players.properties` 中对应条目。
+- **SMPAuth 身份按 UUID 绑定**：玩家“改用离线身份进入”后会得到另一个（离线）UUID，在 SMPAuth 看来是新身份，
+  需要重新用邀请码或管理员 `/auth` 放行；原来的正版 UUID 档案（密钥/密码/邀请额度）不会转移，
+  这正是“阻止使用他人账号进入”的预期行为。
+- 在 ZstdNet 内置验证下，`premium` 的判定由上面的 `VerifiedAccountCheck` 处理（见“正版记录”）。
 
 ## 登录世界与原位置
 
@@ -148,7 +178,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 $env:JAVA_HOME='D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
-.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.0.0.jar
+.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.0.1.jar
 .\gradlew.bat test                # 单元测试（邀请码树/密码/哈希/持久化）
 .\gradlew.bat deployToTestServer  # 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
@@ -159,7 +189,7 @@ cd D:\COSMOS\SMP\mods\SMPAuth
 
 ### 已验证
 
-- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档。
+- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）。
 - 独立临时测试服（与本地测试服隔离，端口 25577）+ Minecraft 26.4 客户端实机：
   - 服务端启动、登录世界 `smpauth:login` 创建与复用、组件与 Mixin 正常加载。
   - 新玩家（OP，未认证）用 `/auth root 2 2` 创建根码 → 客户端 `/invite <码>` → 自动下发密钥 → 客户端收到并回执 → 数据落盘（`clientKey`、`inviteCode`、`premium=false`）→ 回到原世界。
@@ -169,10 +199,11 @@ cd D:\COSMOS\SMP\mods\SMPAuth
   - 清除客户端密钥缓存后无密码：等待管理员；RCON 执行 `auth BotA` → 服务端下发新密钥 → 客户端缓存并回执 → 档案中的 `clientKey` 已轮换、`approvedBy=Rcon`、回到原世界。
   - 同一 ID 双开：新连接在登录阶段被拒绝并踢掉新连接，旧连接保持在线（修复前原版会踢掉旧玩家）。
   - RCON `data get entity` 核对隔离效果：待认证时登录世界内玩家 `Inventory=[]`、`playerGameType=2`（冒险）；放行回到原组后恢复 `[diamond×3]`、`playerGameType=0`，坐标回到进入登录世界前的位置。
+- 与 ZstdNet 共存：本地测试服日志确认 `ZN-A04` 发生在 `zstdnet-premium-auth` 登录阶段（`ExamplePlayer` 在 `hasJoined` 返回 204 后被 ZstdNet 断开），此时 SMPAuth 尚未产生该玩家的 `JOIN`/档案；1.0.1 对 `premium` 判定的修正由单元测试覆盖（带 ZstdNet 的完整实机需要真实正版会话，未在临时服复现）。
 
 ## 已知限制与注意事项
 
-- 正版标记依赖服务器 `online-mode=true`；经过代理转发、服务器关闭正版验证时无法区分正版。
+- 正版标记规则见“正版记录”：后端在线模式、或存在认证层（ZstdNet 内置验证 / 代理转发真实 UUID / Yggdrasil）时记为 true；纯离线服务器为 false。没有认证层的离线登录无法被识别为正版。
 - 只支持专用服务端（`EnvType.SERVER`）；单人/LAN 整合服不启用认证逻辑。
 - 登录世界是普通永久世界组，管理员仍可通过 Worlds 命令管理；未认证玩家被限制在登录世界，但不会在 Tab 列表里隐藏。
 - 密码输入通过原版对话框明文显示；客户端缓存与服务器档案里的密钥为明文存储（见“数据文件”）。

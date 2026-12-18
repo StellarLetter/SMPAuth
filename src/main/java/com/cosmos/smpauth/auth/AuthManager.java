@@ -437,7 +437,10 @@ public final class AuthManager {
         PlayerRecord record = store.playerOrCreate(uuid, player.getGameProfile().name());
         long now = System.currentTimeMillis();
         if (record.premium == null) {
-            record.premium = server.usesAuthentication();
+            // 仅第一次成功认证时记录。不能只看 usesAuthentication()：ZstdNet 内置正版验证会把后端
+            // 强制切到离线模式，但正版玩家仍携带真实 Mojang UUID（非离线 UUID）。
+            record.premium = VerifiedAccountCheck.isVerified(
+                    server.usesAuthentication(), uuid, player.getGameProfile().name());
         }
         if (record.firstAuthAt == null) {
             record.firstAuthAt = now;
