@@ -39,6 +39,8 @@ public final class SMPAuthClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // 登录阶段（QUERY_START）的密钥挑战应答；必须与服务端发送请求使用同一个 channel。
+        ClientLoginNetworking.registerGlobalReceiver(LoginAuth.REQUEST, SMPAuthClient::handleLoginChallenge);
         ClientPlayNetworking.registerGlobalReceiver(AuthChallengePayload.TYPE, (payload, context) ->
                 context.client().execute(() -> handleChallenge(payload)));
         ClientPlayNetworking.registerGlobalReceiver(AuthKeyPayload.TYPE, (payload, context) ->
@@ -99,6 +101,15 @@ public final class SMPAuthClient implements ClientModInitializer {
                                                                            FriendlyByteBuf buf,
                                                                            Consumer<ChannelFutureListener> listener2) {
         ServerData server = minecraft.getCurrentServer();
+        if (server == null) {
+            // 登录阶段还没有 ClientPacketListener，getCurrentServer() 为 null；握手监听器里保存了这次连接的 ServerData。
+            try {
+                server = ((me.stellarletter.smpauth.mixin.ClientHandshakePacketListenerImplAccessor) listener)
+                        .smpauth$getServerData();
+            } catch (RuntimeException e) {
+                server = null;
+            }
+        }
         String nonce;
         String uuidString;
         try {

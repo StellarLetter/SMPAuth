@@ -8,7 +8,11 @@
     "CommandSourceStackAccessor",
     "ServerCommonPacketListenerImplAccessor",
     "ServerGamePacketListenerImplMixin",
-    "ServerLoginPacketListenerImplMixin"
+    "ServerLoginPacketListenerImplMixin",
+    "ServerLoginPacketListenerImplAccessor"
+  ],
+  "client": [
+    "ClientHandshakePacketListenerImplAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -32,19 +32,17 @@ import java.util.concurrent.TimeUnit;
  * <p>验签失败计入该玩家档案的失败次数与 60 秒锁定（与游戏内 /login 共用同一套锁定）；
  * 锁定期间即使证明正确也不会无缝登录。</p>
  *
- * <p>协议：</p>
+ * <p>协议（Fabric 登录查询，查询与应答共用同一个 channel）：</p>
  * <ul>
  *   <li>S2C {@code smpauth:login_challenge}：nonce（Base64 32 字节）+ 服务端侧玩家 UUID 字符串；
  *       3 秒内没有应答按未通过继续。</li>
- *   <li>C2S {@code smpauth:login_proof}：mac（Base64；HMAC-SHA256(key, nonce||'|'||uuid)）。</li>
- *   <li>C2S {@code smpauth:login_unavailable}：无数据；客户端没有该服缓存密钥时发送。</li>
+ *   <li>C2S 应答（同一查询的 transaction id 关联）：mac 字符串（Base64；HMAC-SHA256(key, nonce||'|'||uuid)），
+ *       空串表示客户端没有该服缓存密钥。</li>
  * </ul>
  */
 public final class LoginAuth {
 
     public static final Identifier REQUEST = SMPAuth.id("login_challenge");
-    public static final Identifier PROOF = SMPAuth.id("login_proof");
-    public static final Identifier UNAVAILABLE = SMPAuth.id("login_unavailable");
 
     private static final long TIMEOUT_MS = 3000L;
 
@@ -79,21 +77,35 @@ public final class LoginAuth {
                 VERIFIED.remove(connection);
             }
         });
-        ServerLoginNetworking.registerGlobalReceiver(PROOF, LoginAuth::onProof);
-            }
+        // 登录查询的应答按“查询所用的 channel + transaction id”关联，接收器必须与发送请求同一个 key。
+        ServerLoginNetworking.registerGlobalReceiver(REQUEST, LoginAuth::onProof);
+    }
 
     private static void onQueryStart(ServerLoginPacketListenerImpl handler, MinecraftServer server,
                                      LoginPacketSender sender, ServerLoginNetworking.LoginSynchronizer synchronizer) {
         if (AuthRuntime.get(server) == null) {
             return;
         }
-        PacketContext context = PacketContext.get();
-        com.mojang.authlib.GameProfile profile = context == null ? null : context.get(PacketContext.GAME_PROFILE);
+        // QUERY_START 时 Fabric 还没有把 GAME_PROFILE 写进 PacketContext（要到 verifyLogin... 才写），
+        // 而且 PacketContext.get() 在回调里为 null；直接读取登录监听器已解析的档案。
+        com.mojang.authlib.GameProfile profile = null;
+        try {
+            profile = ((me.stellarletter.smpauth.mixin.ServerLoginPacketListenerImplAccessor) handler)
+                    .smpauth$getResolvedProfile();
+        } catch (RuntimeException e) {
+            SMPAuth.LOGGER.warn("读取登录阶段玩家档案失败，按未认证处理：{}", e.toString());
+        }
         if (profile == null || profile.id() == null) {
+            PacketContext context = PacketContext.get();
+            profile = context == null ? null : context.get(PacketContext.GAME_PROFILE);
+        }
+        if (profile == null || profile.id() == null) {
+            SMPAuth.LOGGER.warn("登录期挑战跳过：玩家档案尚未解析（{}）", handler.getUserName());
             return;
         }
         Connection connection = connectionOf(handler);
         if (connection == null) {
+            SMPAuth.LOGGER.warn("登录期挑战跳过：取不到连接（{}）", profile.name());
             return;
         }
         UUID uuid = profile.id();
@@ -144,6 +156,8 @@ public final class LoginAuth {
             }
             if (ok) {
                 VERIFIED.put(attempt.connection, attempt.uuid);
+            } else if (manager != null) {
+                SMPAuth.LOGGER.info("登录期密钥验签未通过：{}", attempt.uuid);
             }
             attempt.result.complete(ok);
         });

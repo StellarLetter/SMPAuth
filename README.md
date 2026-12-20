@@ -90,7 +90,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 
 1. 登录阶段已通过本地密钥挑战的玩家在 `JOIN` 时直接完成认证；否则 `JOIN` 后留在原位置，位置被冻结，伤害、方块/实体/物品交互、聊天、非白名单命令全部被拦截。
 2. 登录阶段（QUERY_START）服务端检测到玩家已绑定客户端密钥后，发送 `smpauth:login_challenge`（一次性 32 字节 nonce + 服务端侧玩家 UUID）。
-3. 客户端用本地缓存的密钥计算 `HMAC-SHA256(key, nonce || '|' || uuid 的 UTF-8)` 并回传 `smpauth:login_proof`。
+3. 客户端用本地缓存的密钥计算 `HMAC-SHA256(key, nonce || '|' || uuid 的 UTF-8)`，并在同一个登录查询的应答里回传 mac（空串=无缓存密钥）。
 4. 服务端常量时间比较；通过后玩家 JOIN 时直接认证成功（在原位置，无需传送）。密钥不匹配/无缓存时，进服后就地拦截，回退到密码（若有），否则等待管理员放行。
 5. 新密钥通过 `smpauth:key` 下发；客户端写入缓存后回 `smpauth:key_ack`，服务端才把密钥写进档案并放行（超时 10 秒则改为要求设置密码）。
 
@@ -199,7 +199,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 
 ## 就地拦截与原位置
 
-- 登录阶段协议：S2C `smpauth:login_challenge`（nonce Base64 + 服务端侧玩家 UUID 字符串）；C2S `smpauth:login_proof`（Base64 HMAC 证明，空串=客户端没有该服缓存密钥）。3 秒超时按未通过继续登录。
+- 登录阶段协议（Fabric 登录查询，查询与应答共用 `smpauth:login_challenge` channel）：S2C 载荷为 nonce（Base64）+ 服务端侧玩家 UUID 字符串；客户端应答为 mac 字符串（Base64 HMAC 证明，空串=客户端没有该服缓存密钥）。3 秒超时按未通过继续登录。
 - 登录阶段验签失败计入档案失败次数（连续 5 次锁定 60 秒），与游戏内 /login 共享同一套锁定。
 - `LoginWorldService` 与 `smpauth:login` 世界的创建/传送逻辑已从代码移除。
 
@@ -242,7 +242,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 | 方向 | 载荷 | 字段 |
 |---|---|---|
 | S2C | `smpauth:login_challenge` | `nonce`（Base64，32 字节）、`playerUuid`（服务端侧 UUID 字符串，登录阶段） |
-| C2S | `smpauth:login_proof` | `mac`（Base64；`HMAC-SHA256(key, nonce||'|'||uuid)`；空串=无密钥缓存） |
+| C2S | 同一登录查询的应答（`smpauth:login_challenge`） | `mac` 字符串（Base64；`HMAC-SHA256(key, nonce||'|'||uuid)`；空串=无密钥缓存） |
 | S2C | `smpauth:key` | `issueId`（长整型）、`key`（Base64 32 字节）、`playerUuid` |
 | C2S | `smpauth:key_ack` | `issueId`（与收到的密钥载荷一致才被接受） |
 
