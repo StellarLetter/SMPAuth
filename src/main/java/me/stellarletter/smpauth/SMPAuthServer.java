@@ -52,6 +52,7 @@ public final class SMPAuthServer {
                 return;
             }
             manager.onJoin(handler.player);
+            manager.onJoinPending(handler.player);
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {

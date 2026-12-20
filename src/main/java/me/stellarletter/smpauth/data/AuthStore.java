@@ -19,27 +19,44 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 认证数据文件（config/smpauth/data.json）的读写与邀请码树的业务规则。
  * 所有方法都在服务端线程调用；为防误用仍然加上 synchronized。
+ *
+ * <p>邀请码分两类：</p>
+ * <ul>
+ *   <li>普通码（12 位 = 前缀 8 位 + 随机 4 位）：被兑换后永久绑定一个 UUID。</li>
+ *   <li>可复用码：同一前缀可兑换多次。第 N 次兑换生成子码 {@code 前缀#N}（N 从 1 开始递增，
+ *       永不重复使用），兑换者绑定的是序号子码，权限范围、深度/数量额度继承自可复用父码；
+ *       {@code maxUses} 为 null 表示不限次数，撤销可复用码即阻止后续所有序号。</li>
+ * </ul>
  */
 public final class AuthStore {
 
     public static final int MAX_DEPTH = 32;
     public static final int MAX_COUNT = 1000;
+    /** 可复用邀请码最大的可兑换次数上限（0 表示不限）。 */
+    public static final int MAX_USES = 100_000;
 
-    /** 数据格式版本 2：`remaining` 按整棵子树（所有子孙码）计算，不再只算直接子码。 */
-    public static final int CURRENT_DATA_VERSION = 2;
+    /** 数据格式版本 3：新增世界组权限范围（allowedGroups）与可复用邀请码（reusable/maxUses/uses/base）。 */
+    public static final int CURRENT_DATA_VERSION = 3;
+
+    private static final Pattern GROUP_ID = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+");
 
     public static final class Data {
         public int version = 1;
         public Map<String, PlayerRecord> players = new LinkedHashMap<>();
         public Map<String, InviteCode> invites = new LinkedHashMap<>();
+        /** 管理员授予的“全部世界组”权限（仅当玩家的码本身有限制范围时才有意义）。 */
+        public Set<String> unrestrictedPlayers = new LinkedHashSet<>();
     }
 
     private final Path file;
@@ -67,9 +84,16 @@ public final class AuthStore {
             if (loaded.invites == null) {
                 loaded.invites = new LinkedHashMap<>();
             }
+            if (loaded.unrestrictedPlayers == null) {
+                loaded.unrestrictedPlayers = new LinkedHashSet<>();
+            }
             data = loaded;
+            if (loaded.version < 2) {
+                migrateSubtreeAccounting(loaded);
+            }
             if (loaded.version < CURRENT_DATA_VERSION) {
-                migrate(loaded);
+                loaded.version = CURRENT_DATA_VERSION;
+                save();
             }
         } catch (Exception e) {
             // 损坏的数据文件绝不能当作“全新服务器”静默覆盖前先留档，再以空库启动：
@@ -96,12 +120,12 @@ public final class AuthStore {
     }
 
     /**
-     * 旧数据迁移。
+     * 旧数据（版本 1）迁移。
      *
      * <p>版本 1 只在创建直接子码时扣减父码的 {@code remaining}；版本 2 起创建任意层级的子码都会扣整条
      * 祖先链。迁移时按现有邀请码树重算每张码的剩余名额 = {@code maxCount} − 现存（未撤销）的全部子孙码数。</p>
      */
-    private void migrate(Data target) {
+    private void migrateSubtreeAccounting(Data target) {
         Map<String, List<String>> childrenByParent = new LinkedHashMap<>();
         for (InviteCode invite : target.invites.values()) {
             if (invite.parent != null && !invite.revoked) {
@@ -115,10 +139,7 @@ public final class AuthStore {
             int used = countDescendants(invite.code, childrenByParent);
             invite.remaining = Math.max(0, invite.maxCount - used);
         }
-        target.version = CURRENT_DATA_VERSION;
-        SMPAuth.LOGGER.info("SMPAuth 数据已升级到版本 {}：{} 张邀请码的剩余名额已按整棵子树重算",
-                CURRENT_DATA_VERSION, target.invites.size());
-        save();
+        SMPAuth.LOGGER.info("SMPAuth 数据已升级：{} 张邀请码的剩余名额已按整棵子树重算", target.invites.size());
     }
 
     private static int countDescendants(String code, Map<String, List<String>> childrenByParent) {
@@ -190,15 +211,144 @@ public final class AuthStore {
         return record;
     }
 
+    // ------------------------------------------------------------------
+    // 邀请码查找与规范化
+    // ------------------------------------------------------------------
+
+    /** 归一化普通码（12 位字母数字）或序号码（前缀 8 位 + '#' + 序号）；非法返回 null。 */
+    public static String normalize(String rawCode) {
+        if (rawCode == null) {
+            return null;
+        }
+        String cleaned = rawCode.trim().toUpperCase(Locale.ROOT).replace("-", "").replace(" ", "");
+        int hash = cleaned.indexOf('#');
+        if (hash >= 0) {
+            String prefix = cleaned.substring(0, hash);
+            String number = cleaned.substring(hash + 1);
+            if (number.length() > 0 && number.length() <= 9 && number.matches("[1-9][0-9]*")
+                    && prefix.length() == 12 && AuthCrypto.normalizeCode(prefix) != null) {
+                return prefix + "#" + number;
+            }
+            return null;
+        }
+        return AuthCrypto.normalizeCode(cleaned);
+    }
+
+    /** 按原始输入查找邀请码（普通码或序号子码）；输入可复用码本体时返回可复用码本身。 */
     public synchronized InviteCode invite(String rawCode) {
+        String code = normalize(rawCode);
+        if (code == null) {
+            return null;
+        }
+        InviteCode direct = data.invites.get(code);
+        if (direct != null) {
+            return direct;
+        }
+        // 序号码既可能已存在（前缀#N），也可能只是引用了可复用码的前缀
+        int hash = code.indexOf('#');
+        if (hash > 0) {
+            return data.invites.get(code.substring(0, hash));
+        }
+        return null;
+    }
+
+    /** 仅查找普通（12 位）邀请码或可复用码本体；序号码返回 null。 */
+    public synchronized InviteCode plainInvite(String rawCode) {
         String code = AuthCrypto.normalizeCode(rawCode);
         return code == null ? null : data.invites.get(code);
     }
 
+    /** 查找“管理对象”邀请码：普通码/可复用码本体；也接受序号子码（返回其可复用父码）。 */
+    public synchronized InviteCode inviteOrBase(String rawCode) {
+        InviteCode invite = invite(rawCode);
+        if (invite == null) {
+            return null;
+        }
+        if (invite.base != null) {
+            InviteCode base = data.invites.get(invite.base);
+            if (base != null) {
+                return base;
+            }
+        }
+        return invite;
+    }
+
+    /** 展示用：普通码为 XXXX-XXXX-XXXX，序号为 XXXX-XXXX-XXXX#N。 */
+    public static String format(String canonical) {
+        if (canonical == null) {
+            return null;
+        }
+        int hash = canonical.indexOf('#');
+        if (hash < 0) {
+            return AuthCrypto.formatCode(canonical);
+        }
+        return AuthCrypto.formatCode(canonical.substring(0, hash)) + canonical.substring(hash);
+    }
+
+    /** 解析并规范化世界组列表：null/空 = 全部（返回空列表）；未带命名空间的 ID 补 minecraft:。 */
+    public static List<String> normalizeGroups(List<String> groups) {
+        if (groups == null) {
+            return List.of();
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String raw : groups) {
+            if (raw == null) {
+                continue;
+            }
+            String id = raw.trim().toLowerCase(Locale.ROOT);
+            if (id.isEmpty() || "all".equals(id) || "*".equals(id)) {
+                continue;
+            }
+            if (id.indexOf(':') < 0) {
+                id = "minecraft:" + id;
+            }
+            if (!GROUP_ID.matcher(id).matches()) {
+                throw new AuthException("世界组 ID 不合法：" + raw + "（形如 manhunt:game，不带命名空间时为 minecraft:）");
+            }
+            out.add(id);
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 这张码实际生效的权限范围。null = 全部世界组。
+     * 序号子码继承可复用父码的范围；管理员授予了“全部”的玩家始终不受限。
+     */
+    public synchronized List<String> effectiveGroups(InviteCode invite) {
+        if (invite == null) {
+            return null;
+        }
+        if (invite.owner != null && data.unrestrictedPlayers.contains(invite.owner)) {
+            return null;
+        }
+        InviteCode source = invite;
+        if (invite.base != null) {
+            InviteCode parent = data.invites.get(invite.base);
+            if (parent != null) {
+                source = parent;
+            }
+        }
+        if (source.allowedGroups == null || source.allowedGroups.isEmpty()) {
+            return null;
+        }
+        return source.allowedGroups;
+    }
+
+    // ------------------------------------------------------------------
+    // 创建
+    // ------------------------------------------------------------------
+
     public synchronized InviteCode createRoot(int maxDepth, int maxCount) {
+        return createRoot(maxDepth, maxCount, List.of());
+    }
+
+    /** 创建根邀请码（仅控制台/RCON 调用；权限范围为空 = 全部世界组）。 */
+    public synchronized InviteCode createRoot(int maxDepth, int maxCount, List<String> allowedGroups) {
         checkLimits(maxDepth, maxCount);
+        List<String> groups = normalizeGroups(allowedGroups);
         long now = System.currentTimeMillis();
         InviteCode code = newCode(null, null, maxDepth, maxCount, true, now);
+        code.allowedGroups = groups.isEmpty() ? null : groups;
         data.invites.put(code.code, code);
         save();
         return code;
@@ -210,9 +360,10 @@ public final class AuthStore {
      * <p>创建成功时，绑定码以及这条邀请关系上的每一张上级码（直到根码）都各消耗 1 个名额；
      * 因此任何一张上级码名额用完都会阻止创建。</p>
      *
-     * @throws AuthException 玩家没有邀请码、额度/深度已用完、参数越界等
+     * @param requestedGroups 要限制的世界组；null/空 = 不额外限制（沿用父码范围）。只有父码无限制时才能指定。
+     * @throws AuthException 玩家没有邀请码、额度/深度已用完、参数越界、超出父码权限范围等
      */
-    public synchronized InviteCode createChild(UUID ownerUuid, int maxDepth, int maxCount) {
+    public synchronized InviteCode createChild(UUID ownerUuid, int maxDepth, int maxCount, List<String> requestedGroups) {
         PlayerRecord owner = data.players.get(ownerUuid.toString());
         if (owner == null || owner.inviteCode == null) {
             throw new AuthException("你没有可用于邀请的邀请码（管理员放行或管理员创建的根码不会授予邀请额度）");
@@ -236,13 +387,130 @@ public final class AuthStore {
         if (maxCount < 0 || maxCount > parent.maxCount) {
             throw new AuthException("最大数量必须在 0~" + parent.maxCount + " 之间");
         }
+        List<String> parentGroups = effectiveGroups(parent);
+        List<String> groups = resolveChildGroups(parentGroups, requestedGroups);
 
         // 先检查整条祖先链，全部通过后再一次性扣减，避免创建失败时把部分上级名额扣掉。
+        List<InviteCode> chain = checkChain(parent);
+        for (InviteCode current : chain) {
+            current.remaining--;
+        }
+
+        InviteCode child = newCode(owner.inviteCode, owner.uuid, maxDepth, maxCount, false, System.currentTimeMillis());
+        child.allowedGroups = groups == null ? null : List.copyOf(groups);
+        data.invites.put(child.code, child);
+        save();
+        return child;
+    }
+
+    public synchronized InviteCode createChild(UUID ownerUuid, int maxDepth, int maxCount) {
+        return createChild(ownerUuid, maxDepth, maxCount, null);
+    }
+
+    /**
+     * 子码的权限范围：父码有限制时子码只能沿用或收窄（必须是父码范围的子集）；父码无限制时，
+     * 未指定 = 不限制，指定则按指定集合限制。
+     */
+    private static List<String> resolveChildGroups(List<String> parentGroups, List<String> requested) {
+        List<String> requestedGroups = normalizeGroups(requested);
+        if (parentGroups != null && !parentGroups.isEmpty()) {
+            if (requestedGroups.isEmpty()) {
+                return parentGroups;
+            }
+            for (String group : requestedGroups) {
+                if (!parentGroups.contains(group)) {
+                    throw new AuthException("世界组 " + group + " 不在你所绑定邀请码的权限范围内（"
+                            + String.join(", ", parentGroups) + "）");
+                }
+            }
+            return requestedGroups;
+        }
+        return requestedGroups.isEmpty() ? null : requestedGroups;
+    }
+
+    /**
+     * 创建可复用邀请码（独立指令）：创建者用自己的邀请额度，与创建子码一样沿祖先链各扣 1 个名额。
+     * 每次兑换生成 {@code 前缀#N} 子码，兑换者获得与 {@code maxDepth}/{@code maxCount} 相同的额度；
+     * 兑换本身不扣名额（序号子码创建时就已占用父码及其祖先各 1 个名额）。
+     *
+     * @param maxUses 最多兑换次数；0 = 不限
+     */
+    public synchronized InviteCode createReusableChild(UUID ownerUuid, int maxDepth, int maxCount, int maxUses,
+                                                       List<String> requestedGroups) {
+        if (maxUses < 0 || maxUses > MAX_USES) {
+            throw new AuthException("最大使用次数必须在 0~" + MAX_USES + " 之间（0 表示不限）");
+        }
+        PlayerRecord owner = data.players.get(ownerUuid.toString());
+        if (owner == null || owner.inviteCode == null) {
+            throw new AuthException("你没有可用于邀请的邀请码（管理员放行或管理员创建的根码不会授予邀请额度）");
+        }
+        InviteCode parent = data.invites.get(owner.inviteCode);
+        checkParentUsable(parent);
+        if (maxDepth < 0 || maxDepth > parent.maxDepth - 1) {
+            throw new AuthException("最大深度必须在 0~" + (parent.maxDepth - 1) + " 之间");
+        }
+        if (maxCount < 0 || maxCount > parent.maxCount) {
+            throw new AuthException("最大数量必须在 0~" + parent.maxCount + " 之间");
+        }
+        List<String> groups = resolveChildGroups(effectiveGroups(parent), requestedGroups);
+        List<InviteCode> chain = checkChain(parent);
+        for (InviteCode current : chain) {
+            current.remaining--;
+        }
+        InviteCode reusable = newCode(owner.inviteCode, owner.uuid, maxDepth, maxCount, false, System.currentTimeMillis());
+        reusable.allowedGroups = groups == null ? null : List.copyOf(groups);
+        reusable.reusable = true;
+        reusable.maxUses = maxUses == 0 ? null : maxUses;
+        reusable.uses = 0;
+        data.invites.put(reusable.code, reusable);
+        save();
+        return reusable;
+    }
+
+    public synchronized InviteCode createReusableRoot(int maxDepth, int maxCount, int maxUses, List<String> allowedGroups) {
+        checkLimits(maxDepth, maxCount);
+        if (maxUses < 0 || maxUses > MAX_USES) {
+            throw new AuthException("最大使用次数必须在 0~" + MAX_USES + " 之间（0 表示不限）");
+        }
+        List<String> groups = normalizeGroups(allowedGroups);
+        InviteCode reusable = newCode(null, null, maxDepth, maxCount, true, System.currentTimeMillis());
+        reusable.allowedGroups = groups.isEmpty() ? null : groups;
+        reusable.reusable = true;
+        reusable.maxUses = maxUses == 0 ? null : maxUses;
+        reusable.uses = 0;
+        data.invites.put(reusable.code, reusable);
+        save();
+        return reusable;
+    }
+
+    private void checkParentUsable(InviteCode parent) {
+        if (parent == null) {
+            throw new AuthException("你所绑定的邀请码已不存在，无法继续邀请");
+        }
+        if (parent.revoked) {
+            throw new AuthException("你所绑定的邀请码已被撤销，无法继续邀请");
+        }
+        if (parent.maxDepth <= 0 || parent.maxCount <= 0) {
+            throw new AuthException("你所绑定的邀请码设置为不允许继续邀请");
+        }
+        if (parent.remaining <= 0) {
+            throw new AuthException("你的邀请名额已用完");
+        }
+    }
+
+    /** 检查整条祖先链是否都可用（未撤销、有剩余名额、无循环），返回链上的码（含 parent）。 */
+    private List<InviteCode> checkChain(InviteCode parent) {
         List<InviteCode> chain = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (InviteCode current = parent; current != null; ) {
+            if (current.revoked) {
+                throw new AuthException("你所绑定的邀请码已被撤销，无法继续邀请");
+            }
             if (!seen.add(current.code)) {
                 throw new AuthException("邀请码链路存在循环，无法继续邀请");
+            }
+            if (current.remaining <= 0) {
+                throw new AuthException("你的邀请名额已用完");
             }
             chain.add(current);
             if (current.parent == null) {
@@ -260,74 +528,137 @@ public final class AuthStore {
             }
             current = ancestor;
         }
-        for (InviteCode current : chain) {
-            current.remaining--;
-        }
-
-        InviteCode child = newCode(owner.inviteCode, owner.uuid, maxDepth, maxCount, false, System.currentTimeMillis());
-        data.invites.put(child.code, child);
-        save();
-        return child;
+        return chain;
     }
 
-    /** 撤销自己创建、尚未被兑换的子码，并把名额还给整条上级链（父码直到根码）。 */
-    public synchronized boolean revoke(UUID ownerUuid, String rawCode) {
-        String code = AuthCrypto.normalizeCode(rawCode);
-        InviteCode invite = code == null ? null : data.invites.get(code);
-        if (invite == null) {
-            throw new AuthException("邀请码不存在");
-        }
-        if (invite.creator == null || !invite.creator.equals(ownerUuid.toString())) {
-            throw new AuthException("只能撤销自己创建的邀请码");
-        }
-        if (invite.revoked) {
-            throw new AuthException("该邀请码已经撤销");
-        }
-        if (invite.owner != null) {
-            throw new AuthException("该邀请码已被兑换，不能撤销");
-        }
-        invite.revoked = true;
+    /** 沿祖先链归还 1 个名额（撤销时）。 */
+    private void refundChain(InviteCode start) {
         Set<String> seen = new HashSet<>();
-        seen.add(invite.code);
-        InviteCode ancestor = invite.parent == null ? null : data.invites.get(invite.parent);
+        seen.add(start.code);
+        InviteCode ancestor = start.parent == null ? null : data.invites.get(start.parent);
         while (ancestor != null && seen.add(ancestor.code)) {
             if (ancestor.remaining < ancestor.maxCount) {
                 ancestor.remaining++;
             }
             ancestor = ancestor.parent == null ? null : data.invites.get(ancestor.parent);
         }
+    }
+
+    /** 撤销自己创建、尚未被兑换的子码（或可复用码），并把名额还给整条上级链（父码直到根码）。 */
+    public synchronized boolean revoke(UUID ownerUuid, String rawCode) {
+        String code = normalize(rawCode);
+        InviteCode invite = code == null ? null : data.invites.get(code);
+        if (invite == null) {
+            throw new AuthException("邀请码不存在");
+        }
+        if (invite.base == null && (invite.creator == null || !invite.creator.equals(ownerUuid.toString()))) {
+            throw new AuthException("只能撤销自己创建的邀请码");
+        }
+        if (invite.base != null && (invite.creator == null || !invite.creator.equals(ownerUuid.toString()))) {
+            throw new AuthException("只能撤销自己创建的邀请码");
+        }
+        if (invite.revoked) {
+            throw new AuthException("该邀请码已经撤销");
+        }
+        if (invite.base != null) {
+            // 序号子码不可单独撤销；整批由撤销可复用码完成。
+            throw new AuthException("序号邀请码不能单独撤销，请撤销它的可复用邀请码");
+        }
+        if (invite.reusable) {
+            return revokeReusable(ownerUuid, invite);
+        }
+        if (invite.owner != null) {
+            throw new AuthException("该邀请码已被兑换，不能撤销");
+        }
+        invite.revoked = true;
+        refundChain(invite);
         save();
         return true;
     }
+
+    /**
+     * 撤销可复用码：立即阻止后续所有序号兑换，同时撤销所有尚未被兑换、且尚未创建任何子码的序号子码，并把它们占用的
+     * 名额沿整条祖先链归还；已被使用的序号子码保留（已认证玩家的权限不受影响）。
+     */
+    private boolean revokeReusable(UUID ownerUuid, InviteCode reusable) {
+        reusable.revoked = true;
+        String prefix = reusable.code + "#";
+        for (InviteCode numbered : List.copyOf(data.invites.values())) {
+            if (numbered.base == null || !numbered.base.equals(reusable.code) || numbered.revoked) {
+                continue;
+            }
+            if (numbered.owner != null || hasChildren(numbered.code)) {
+                continue;
+            }
+            numbered.revoked = true;
+            refundChain(numbered);
+        }
+        save();
+        return true;
+    }
+
+    private boolean hasChildren(String code) {
+        for (InviteCode invite : data.invites.values()) {
+            if (!invite.revoked && code.equals(invite.parent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // 兑换
+    // ------------------------------------------------------------------
 
     /**
      * 兑换邀请码：首次成功即把码与该 UUID 永久绑定。
      *
      * <p>若该码已绑定到同一个 UUID 且玩家尚无任何凭据（例如上次下发客户端密钥失败），
      * 允许再次输入同一张码恢复流程。</p>
+     *
+     * <p>可复用码：输入可复用码本身或它的任意序号（{@code 前缀#N}）都按“下一个序号”兑换一张新的序号子码
+     * （已存在的序号只能由绑定的那名玩家在自己尚无凭据时重新提交以恢复）。</p>
      */
     public synchronized InviteCode redeem(UUID uuid, String name, String rawCode) {
-        String code = AuthCrypto.normalizeCode(rawCode);
+        String code = normalize(rawCode);
         if (code == null) {
-            throw new AuthException("邀请码格式不正确（应为 12 位字母数字，可带连字符）");
+            throw new AuthException("邀请码格式不正确（应为 12 位字母数字，可带连字符，或可复用码后加 #序号）");
         }
-        InviteCode invite = data.invites.get(code);
-        if (invite == null) {
+        PlayerRecord record = data.players.get(uuid.toString());
+        int hash = code.indexOf('#');
+        String prefix = hash >= 0 ? code.substring(0, hash) : code;
+        InviteCode reusable = data.invites.get(prefix);
+        if (reusable == null) {
             throw new AuthException("邀请码不存在");
         }
+        if (!reusable.reusable) {
+            if (hash >= 0) {
+                throw new AuthException("邀请码不存在");
+            }
+            return redeemPlain(reusable, uuid, name, record);
+        }
+        // 可复用码：每次兑换都分配下一个序号（前缀#N），兑换者绑定序号子码。
+        return issueNumbered(reusable, uuid, name);
+    }
+    /** 普通码兑换：首次绑定；同一玩家尚无凭据时允许重复提交以恢复。 */
+    private InviteCode redeemPlain(InviteCode invite, UUID uuid, String name, PlayerRecord record) {
         if (invite.revoked) {
             throw new AuthException("邀请码已撤销");
         }
-        PlayerRecord record = data.players.get(uuid.toString());
-        if (invite.owner != null) {
-            if (!invite.owner.equals(uuid.toString())) {
-                throw new AuthException("邀请码已被其他玩家使用");
-            }
-            if (record != null && record.inviteCode != null && record.inviteCode.equals(code) && !record.hasCredential()) {
-                return invite;
-            }
-            throw new AuthException("该邀请码已绑定到你的账号");
+        if (invite.owner == null) {
+            return bind(invite, record, uuid, name);
         }
+        if (!invite.owner.equals(uuid.toString())) {
+            throw new AuthException("邀请码已被其他玩家使用");
+        }
+        if (record != null && record.inviteCode != null && record.inviteCode.equals(invite.code)
+                && !record.hasCredential()) {
+            return invite;
+        }
+        throw new AuthException("该邀请码已绑定到你的账号");
+    }
+    /** 把尚未绑定的码绑定给玩家（普通码或已生成的序号子码）。 */
+    private InviteCode bind(InviteCode invite, PlayerRecord record, UUID uuid, String name) {
         if (record != null && record.hasCredential()) {
             throw new AuthException("你的账号已绑定，无需再使用邀请码");
         }
@@ -338,13 +669,61 @@ public final class AuthStore {
             record = playerOrCreate(uuid, name);
         }
         invite.owner = uuid.toString();
-        invite.ownerName = name;
+        invite.ownerName = name != null ? name : record.name;
         invite.redeemedAt = System.currentTimeMillis();
-        record.inviteCode = code;
+        record.inviteCode = invite.code;
         save();
         return invite;
     }
 
+    /** 为可复用码分配下一个序号并绑定给玩家。 */
+    private InviteCode issueNumbered(InviteCode reusable, UUID uuid, String name) {
+        if (reusable.revoked) {
+            throw new AuthException("邀请码已撤销");
+        }
+        PlayerRecord record = data.players.get(uuid.toString());
+        if (record != null && record.hasCredential()) {
+            throw new AuthException("你的账号已绑定，无需再使用邀请码");
+        }
+        if (record != null && record.inviteCode != null) {
+            throw new AuthException("你的账号已绑定邀请码");
+        }
+        int next = nextSequence(reusable);
+        if (reusable.maxUses != null && next > reusable.maxUses) {
+            throw new AuthException("该可复用邀请码的使用次数已用完");
+        }
+        reusable.uses = next;
+        InviteCode numbered = newCode(reusable.code, reusable.creator, reusable.maxDepth, reusable.maxCount, false,
+                System.currentTimeMillis());
+        numbered.code = reusable.code + "#" + next;
+        numbered.base = reusable.code;
+        numbered.allowedGroups = reusable.allowedGroups == null ? null : List.copyOf(reusable.allowedGroups);
+        data.invites.put(numbered.code, numbered);
+        if (record == null) {
+            record = playerOrCreate(uuid, name);
+        }
+        numbered.owner = uuid.toString();
+        numbered.ownerName = name != null ? name : record.name;
+        numbered.redeemedAt = System.currentTimeMillis();
+        record.inviteCode = numbered.code;
+        save();
+        return numbered;
+    }
+    /** 下一个序号 = 现存全部序号子码的最大序号 + 1（即使历史数据丢失 uses 也不会撞号）。 */
+    private int nextSequence(InviteCode reusable) {
+        int max = 0;
+        String prefix = reusable.code + "#";
+        for (String key : data.invites.keySet()) {
+            if (key.startsWith(prefix)) {
+                try {
+                    max = Math.max(max, Integer.parseInt(key.substring(prefix.length())));
+                } catch (NumberFormatException ignored) {
+                    // 非序号键：忽略
+                }
+            }
+        }
+        return Math.max(max, reusable.uses) + 1;
+    }
     public synchronized void setPassword(UUID uuid, String plaintext) {
         PlayerRecord record = data.players.get(uuid.toString());
         if (record == null) {
@@ -362,11 +741,23 @@ public final class AuthStore {
     public synchronized List<InviteCode> invitesCreatedBy(UUID uuid) {
         List<InviteCode> list = new ArrayList<>();
         for (InviteCode invite : data.invites.values()) {
-            if (invite.creator != null && invite.creator.equals(uuid.toString())) {
+            if (invite.creator != null && invite.creator.equals(uuid.toString()) && invite.base == null) {
                 list.add(invite);
             }
         }
         list.sort(Comparator.comparingLong(invite -> invite.createdAt));
+        return list;
+    }
+
+    /** 某张可复用码已生成的全部序号子码（按序号）。 */
+    public synchronized List<InviteCode> numberedChildren(String reusableCode) {
+        List<InviteCode> list = new ArrayList<>();
+        for (InviteCode invite : data.invites.values()) {
+            if (reusableCode.equals(invite.base)) {
+                list.add(invite);
+            }
+        }
+        list.sort(Comparator.comparingInt(invite -> Integer.parseInt(invite.code.substring(invite.code.indexOf('#') + 1))));
         return list;
     }
 
@@ -430,9 +821,59 @@ public final class AuthStore {
         return invite;
     }
 
+    /**
+     * 修改某张普通码（非序号子码）的权限范围：null/空 = 全部世界组。已有兑换者立即按新范围生效。
+     * 可复用码的序号子码继承其范围，也被新范围覆盖。
+     */
+    public synchronized InviteCode setAllowedGroups(String rawCode, List<String> allowedGroups) {
+        InviteCode invite = plainInvite(rawCode);
+        if (invite == null) {
+            throw new AuthException("邀请码不存在");
+        }
+        if (invite.base != null) {
+            throw new AuthException("请修改可复用邀请码本身的权限范围（序号自动继承）");
+        }
+        List<String> groups = normalizeGroups(allowedGroups);
+        invite.allowedGroups = groups.isEmpty() ? null : groups;
+        if (!groups.isEmpty() && invite.owner != null) {
+            // 限回受限范围：之前授予的全部权限不再适用
+            data.unrestrictedPlayers.remove(invite.owner);
+        }
+        save();
+        return invite;
+    }
+
+    /** 管理员授予/收回玩家的全部世界组权限（仅作用于码范围有限的玩家）；返回是否有改动。 */
+    public synchronized boolean setUnrestricted(UUID playerUuid, boolean unrestricted) {
+        PlayerRecord record = data.players.get(playerUuid.toString());
+        if (record == null) {
+            throw new AuthException("玩家档案不存在");
+        }
+        boolean changed = unrestricted
+                ? data.unrestrictedPlayers.add(record.uuid)
+                : data.unrestrictedPlayers.remove(record.uuid);
+        if (changed) {
+            save();
+        }
+        return changed;
+    }
+
+    public synchronized boolean isUnrestricted(UUID playerUuid) {
+        return data.unrestrictedPlayers.contains(playerUuid.toString());
+    }
+
+    /** 玩家的邀请码（序号码则为其可复用父码）的权限范围；null = 全部。 */
+    public synchronized List<String> playerAllowedGroups(UUID playerUuid) {
+        PlayerRecord record = data.players.get(playerUuid.toString());
+        if (record == null || record.inviteCode == null) {
+            return null;
+        }
+        return effectiveGroups(data.invites.get(record.inviteCode));
+    }
+
     private InviteCode newCode(String parent, String creator, int maxDepth, int maxCount, boolean root, long now) {
         InviteCode code = new InviteCode();
-        code.code = uniqueCode();
+        code.code = uniqueInviteCode();
         code.parent = parent;
         code.creator = creator;
         code.maxDepth = maxDepth;
@@ -443,7 +884,7 @@ public final class AuthStore {
         return code;
     }
 
-    private String uniqueCode() {
+    private String uniqueInviteCode() {
         for (int attempt = 0; attempt < 1000; attempt++) {
             String candidate = AuthCrypto.newInviteCode();
             if (!data.invites.containsKey(candidate)) {
@@ -471,12 +912,23 @@ public final class AuthStore {
         String status;
         if (invite.revoked) {
             status = "已撤销";
+        } else if (invite.reusable) {
+            status = "可复用（已兑换 " + invite.uses + " 次"
+                    + (invite.maxUses == null ? "，不限次数" : "，上限 " + invite.maxUses + " 次") + "）";
+        } else if (invite.base != null) {
+            status = invite.owner == null
+                    ? "未使用（序号码）"
+                    : "已被 " + invite.ownerName + " 绑定（序号码）";
         } else if (invite.owner == null) {
             status = "未使用（额度剩余 " + invite.remaining + "）";
         } else {
             status = "已被 " + invite.ownerName + " 绑定（额度剩余 " + invite.remaining + "）";
         }
-        return AuthCrypto.formatCode(invite.code) + "  深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
-                + "  " + status;
+        return format(invite.code) + "  深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
+                + "  世界组 " + groupsLabel(invite.allowedGroups) + "  " + status;
+    }
+
+    public static String groupsLabel(List<String> groups) {
+        return groups == null || groups.isEmpty() ? "全部" : String.join(", ", groups);
     }
 }

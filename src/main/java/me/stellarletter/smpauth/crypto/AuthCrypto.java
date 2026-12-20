@@ -61,8 +61,14 @@ public final class AuthCrypto {
         return out.toString();
     }
 
-    /** 展示用格式：XXXX-XXXX-XXXX。 */
+    /** 展示用格式：XXXX-XXXX-XXXX（序号码为 XXXX-XXXX-XXXX#N）。 */
     public static String formatCode(String canonical) {
+        if (canonical != null) {
+            int hash = canonical.indexOf('#');
+            if (hash > 0) {
+                return formatCode(canonical.substring(0, hash)) + canonical.substring(hash);
+            }
+        }
         if (canonical == null || canonical.length() != CODE_LENGTH) {
             return canonical;
         }
@@ -77,7 +83,26 @@ public final class AuthCrypto {
         if (input == null) {
             return null;
         }
-        String cleaned = input.trim().toUpperCase(Locale.ROOT).replace("-", "").replace(" ", "");
+        String raw = input.trim().toUpperCase(Locale.ROOT);
+        int hash = raw.indexOf('#');
+        if (hash >= 0) {
+            String body = raw.substring(0, hash);
+            String number = raw.substring(hash + 1);
+            if (number.isEmpty() || number.length() > 9 || !number.matches("[1-9][0-9]*")) {
+                return null;
+            }
+            String prefixOnly = body.replace("-", "").replace(" ", "");
+            if (prefixOnly.length() != CODE_LENGTH - 4) {
+                return null;
+            }
+            for (int i = 0; i < prefixOnly.length(); i++) {
+                if (CODE_ALPHABET.indexOf(prefixOnly.charAt(i)) < 0) {
+                    return null;
+                }
+            }
+            return prefixOnly + "#" + number;
+        }
+        String cleaned = raw.trim().toUpperCase(Locale.ROOT).replace("-", "").replace(" ", "");
         if (cleaned.length() != CODE_LENGTH) {
             return null;
         }

@@ -48,6 +48,36 @@ class AuthCommandsTest {
     }
 
     @Test
+    void reusableAndGroupCommandsAreRegisteredWithSerializableArguments() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        assertDoesNotThrow(() -> AuthCommands.register(dispatcher));
+
+        CommandNode<CommandSourceStack> invite = dispatcher.getRoot().getChild("invite");
+        assertNotNull(invite.getChild("multiple").getCommand(), "/invite multiple 不带参数应按 0 0 0 执行");
+        CommandNode<CommandSourceStack> multiUses = invite.getChild("multiple")
+                .getChild("maxDepth").getChild("maxCount").getChild("maxUses");
+        assertNotNull(multiUses.getChild("groups"));
+        assertSerializableArgument(multiUses.getChild("groups"));
+        // 建码可选世界组
+        CommandNode<CommandSourceStack> createGroups = invite.getChild("create")
+                .getChild("maxDepth").getChild("maxCount").getChild("groups");
+        assertNotNull(createGroups);
+        assertSerializableArgument(createGroups);
+
+        CommandNode<CommandSourceStack> multipleAs = dispatcher.getRoot().getChild("invite-multiple-as");
+        assertNotNull(multipleAs);
+        assertTrue(multipleAs.getRequirement().getClass().getSimpleName().endsWith("PermissionProviderCheck"));
+        assertSerializableArgument(multipleAs.getChild("player").getChild("maxDepth")
+                .getChild("maxCount").getChild("maxUses").getChild("groups"));
+
+        CommandNode<CommandSourceStack> auth = dispatcher.getRoot().getChild("auth");
+        assertNotNull(auth.getChild("multiple"));
+        assertNotNull(auth.getChild("holdup").getChild("code").getChild("groups"));
+        assertNotNull(auth.getChild("area").getChild("target").getChild("groups"));
+        assertSerializableArgument(auth.getChild("holdup").getChild("code").getChild("groups"));
+    }
+
+    @Test
     void inviteCreateTreeStillAcceptsNoArguments() {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         AuthCommands.register(dispatcher);

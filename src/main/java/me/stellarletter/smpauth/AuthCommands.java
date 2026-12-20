@@ -64,12 +64,36 @@ public final class AuthCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("invite")
                 .then(Commands.literal("create")
-                        .executes(context -> createInvite(context, 0, 0))
+                        .executes(context -> createInvite(context, 0, 0, null))
                         .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
                                 .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
                                         .executes(context -> createInvite(context,
                                                 IntegerArgument.getInteger(context, "maxDepth"),
-                                                IntegerArgument.getInteger(context, "maxCount"))))))
+                                                IntegerArgument.getInteger(context, "maxCount"), null))
+                                        .then(Commands.argument("groups", StringArgument.greedyString())
+                                                .executes(context -> createInvite(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        StringArgument.getString(context, "groups")))))))
+                // 可复用邀请码：同一张码可兑换多次，每次兑换生成 前缀#序号 子码。
+                .then(Commands.literal("multiple")
+                        .executes(context -> createReusable(context, 0, 0, 0, null))
+                        .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
+                                .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
+                                        .executes(context -> createReusable(context,
+                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                IntegerArgument.getInteger(context, "maxCount"), 0, null))
+                                        .then(Commands.argument("maxUses", IntegerArgument.integer(0, AuthStore.MAX_USES))
+                                                .executes(context -> createReusable(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        IntegerArgument.getInteger(context, "maxUses"), null))
+                                                .then(Commands.argument("groups", StringArgument.greedyString())
+                                                        .executes(context -> createReusable(context,
+                                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                                IntegerArgument.getInteger(context, "maxCount"),
+                                                                IntegerArgument.getInteger(context, "maxUses"),
+                                                                StringArgument.getString(context, "groups"))))))))
                 .then(Commands.literal("list").executes(AuthCommands::listInvites))
                 .then(Commands.literal("revoke")
                         .then(Commands.argument("code", StringArgument.word())
@@ -82,12 +106,36 @@ public final class AuthCommands {
         dispatcher.register(Commands.literal("invite-as")
                 .requires(MANAGE)
                 .then(Commands.argument("player", StringArgument.word())
-                        .executes(context -> inviteAs(context, 0, 0))
+                        .executes(context -> inviteAs(context, 0, 0, null))
                         .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
                                 .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
                                         .executes(context -> inviteAs(context,
                                                 IntegerArgument.getInteger(context, "maxDepth"),
-                                                IntegerArgument.getInteger(context, "maxCount")))))));
+                                                IntegerArgument.getInteger(context, "maxCount"), null))
+                                        .then(Commands.argument("groups", StringArgument.greedyString())
+                                                .executes(context -> inviteAs(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        StringArgument.getString(context, "groups"))))))));
+
+        // 控制台/RCON 代玩家创建可复用邀请码：/invite-multiple-as <玩家> [<深度> <数量> <次数> [<世界组>]]
+        dispatcher.register(Commands.literal("invite-multiple-as")
+                .requires(MANAGE)
+                .then(Commands.argument("player", StringArgument.word())
+                        .executes(context -> inviteMultipleAs(context, 0, 0, 0, null))
+                        .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
+                                .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
+                                        .then(Commands.argument("maxUses", IntegerArgument.integer(0, AuthStore.MAX_USES))
+                                                .executes(context -> inviteMultipleAs(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        IntegerArgument.getInteger(context, "maxUses"), null))
+                                                .then(Commands.argument("groups", StringArgument.greedyString())
+                                                        .executes(context -> inviteMultipleAs(context,
+                                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                                IntegerArgument.getInteger(context, "maxCount"),
+                                                                IntegerArgument.getInteger(context, "maxUses"),
+                                                                StringArgument.getString(context, "groups")))))))));
 
         dispatcher.register(Commands.literal("login")
                 .then(Commands.argument("password", StringArgument.greedyString())
@@ -103,7 +151,36 @@ public final class AuthCommands {
                 .then(Commands.literal("root")
                         .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
                                 .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
-                                        .executes(AuthCommands::createRoot))))
+                                        .executes(context -> createRoot(context,
+                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                IntegerArgument.getInteger(context, "maxCount"), null))
+                                        .then(Commands.argument("groups", StringArgument.greedyString())
+                                                .executes(context -> createRoot(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        StringArgument.getString(context, "groups")))))))
+                .then(Commands.literal("multiple")
+                        .then(Commands.argument("maxDepth", IntegerArgument.integer(0, AuthStore.MAX_DEPTH))
+                                .then(Commands.argument("maxCount", IntegerArgument.integer(0, AuthStore.MAX_COUNT))
+                                        .then(Commands.argument("maxUses", IntegerArgument.integer(0, AuthStore.MAX_USES))
+                                                .executes(context -> createReusableRoot(context,
+                                                        IntegerArgument.getInteger(context, "maxDepth"),
+                                                        IntegerArgument.getInteger(context, "maxCount"),
+                                                        IntegerArgument.getInteger(context, "maxUses"), null))
+                                                .then(Commands.argument("groups", StringArgument.greedyString())
+                                                        .executes(context -> createReusableRoot(context,
+                                                                IntegerArgument.getInteger(context, "maxDepth"),
+                                                                IntegerArgument.getInteger(context, "maxCount"),
+                                                                IntegerArgument.getInteger(context, "maxUses"),
+                                                                StringArgument.getString(context, "groups"))))))))
+                .then(Commands.literal("holdup")
+                        .then(Commands.argument("code", StringArgument.word())
+                                .then(Commands.argument("groups", StringArgument.greedyString())
+                                        .executes(AuthCommands::adminHoldup))))
+                .then(Commands.literal("area")
+                        .then(Commands.argument("target", StringArgument.word())
+                                .then(Commands.argument("groups", StringArgument.greedyString())
+                                        .executes(AuthCommands::adminArea))))
                 .then(Commands.literal("info")
                         .then(Commands.argument("target", StringArgument.word())
                                 .executes(AuthCommands::adminInfo)))
@@ -118,7 +195,6 @@ public final class AuthCommands {
                 .then(Commands.argument("player", EntityArgument.player())
                         .executes(AuthCommands::approveOther)));
     }
-
     private static AuthManager manager(CommandContext<CommandSourceStack> context) {
         return AuthRuntime.get(context.getSource().getServer());
     }
@@ -167,7 +243,7 @@ public final class AuthCommands {
     }
 
     /** /invite-as：仅控制台/RCON，等效于目标玩家自己执行 /invite create。 */
-    private static int inviteAs(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount) {
+    private static int inviteAs(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, String groupsCsv) {
         AuthManager manager = manager(context);
         if (manager == null) {
             failure(context.getSource(), "认证模块未加载。");
@@ -178,7 +254,7 @@ public final class AuthCommands {
         }
         try {
             success(context.getSource(), manager.adminCreateInviteAs(
-                    StringArgument.getString(context, "player"), maxDepth, maxCount));
+                    StringArgument.getString(context, "player"), maxDepth, maxCount, groupsCsv));
             return 1;
         } catch (AuthException e) {
             failure(context.getSource(), e.getMessage());
@@ -200,7 +276,7 @@ public final class AuthCommands {
         return manager.redeemInvite(player, StringArgument.getString(context, "code"));
     }
 
-    private static int createInvite(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount) {
+    private static int createInvite(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, String groupsCsv) {
         ServerPlayer player = context.getSource().getPlayer();
         if (player == null) {
             failure(context.getSource(), "只能在游戏内使用。");
@@ -211,7 +287,40 @@ public final class AuthCommands {
             failure(context.getSource(), "认证模块未加载。");
             return 0;
         }
-        return manager.createInvite(player, maxDepth, maxCount);
+        return manager.createInvite(player, maxDepth, maxCount, groupsCsv);
+    }
+
+    private static int createReusable(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) {
+            failure(context.getSource(), "只能在游戏内使用。");
+            return 0;
+        }
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        return manager.createReusableInvite(player, maxDepth, maxCount, maxUses, groupsCsv);
+    }
+
+    private static int inviteMultipleAs(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requireConsoleSource(context, "/invite-multiple-as 只能由服务器控制台或 RCON 执行。")) {
+            return 0;
+        }
+        try {
+            success(context.getSource(), manager.adminCreateReusableAs(
+                    StringArgument.getString(context, "player"), maxDepth, maxCount, maxUses, groupsCsv));
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
     }
 
     private static int listInvites(CommandContext<CommandSourceStack> context) {
@@ -376,7 +485,7 @@ public final class AuthCommands {
         }
     }
 
-    private static int createRoot(CommandContext<CommandSourceStack> context) {
+    private static int createRoot(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, String groupsCsv) {
         AuthManager manager = manager(context);
         if (manager == null) {
             failure(context.getSource(), "认证模块未加载。");
@@ -386,11 +495,10 @@ public final class AuthCommands {
             return 0;
         }
         try {
-            InviteCode root = manager.createRoot(
-                    IntegerArgument.getInteger(context, "maxDepth"),
-                    IntegerArgument.getInteger(context, "maxCount"));
+            InviteCode root = manager.createRoot(maxDepth, maxCount, groupsCsv);
             success(context.getSource(), "已创建根邀请码 " + AuthCrypto.formatCode(root.code)
-                    + "（最大深度 " + root.maxDepth + "，最大数量 " + root.maxCount + "）。"
+                    + "（最大深度 " + root.maxDepth + "，最大数量 " + root.maxCount
+                    + "，世界组 " + AuthStore.groupsLabel(root.allowedGroups) + "）。"
                     + "任一项为 0 表示兑换者不能再邀请。");
             return 1;
         } catch (AuthException e) {
@@ -398,4 +506,63 @@ public final class AuthCommands {
             return 0;
         }
     }
-}
+
+    private static int createReusableRoot(CommandContext<CommandSourceStack> context, int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requireConsoleSource(context, "可复用根邀请码只能由服务器控制台或 RCON 创建。")) {
+            return 0;
+        }
+        try {
+            InviteCode root = manager.createReusableRoot(maxDepth, maxCount, maxUses, groupsCsv);
+            success(context.getSource(), "已创建可复用根邀请码 " + AuthStore.format(root.code)
+                    + "（最大深度 " + root.maxDepth + "，最大数量 " + root.maxCount + "，可兑换 "
+                    + (root.maxUses == null ? "不限次数" : root.maxUses + " 次")
+                    + "，世界组 " + AuthStore.groupsLabel(root.allowedGroups) + "）。");
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
+    }
+
+    private static int adminHoldup(CommandContext<CommandSourceStack> context) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
+        try {
+            success(context.getSource(), manager.adminSetAllowedGroups(
+                    StringArgument.getString(context, "code"), StringArgument.getString(context, "groups")));
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
+    }
+
+    private static int adminArea(CommandContext<CommandSourceStack> context) {
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        if (!requirePrivilegedSource(context, manager)) {
+            return 0;
+        }
+        try {
+            success(context.getSource(), manager.adminSetPlayerGroups(
+                    StringArgument.getString(context, "target"), StringArgument.getString(context, "groups")));
+            return 1;
+        } catch (AuthException e) {
+            failure(context.getSource(), e.getMessage());
+            return 0;
+        }
+    }}
