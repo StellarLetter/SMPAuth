@@ -7,10 +7,17 @@ import me.stellarletter.smpauth.net.AuthKeyAckPayload;
 import me.stellarletter.smpauth.net.AuthKeyPayload;
 import me.stellarletter.smpauth.net.AuthProofPayload;
 import me.stellarletter.smpauth.net.AuthUnavailablePayload;
+import me.stellarletter.smpauth.net.LoginAuth;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.networking.v1.ClientLoginNetworking;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.network.FriendlyByteBuf;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import io.netty.channel.ChannelFutureListener;
 
 import java.util.Base64;
 import java.util.UUID;
@@ -84,5 +91,50 @@ public final class SMPAuthClient implements ClientModInitializer {
         if (ClientKeyStore.put(server.ip, playerUuid, payload.key())) {
             ClientPlayNetworking.send(new AuthKeyAckPayload(payload.issueId()));
         }
+    }
+
+    /** 登录阶段（QUERY_START）的客户端密钥挑战：优先回证明；没有该服缓存密钥时回“不可用”。 */
+    private static CompletableFuture<FriendlyByteBuf> handleLoginChallenge(Minecraft minecraft,
+                                                                           ClientHandshakePacketListenerImpl listener,
+                                                                           FriendlyByteBuf buf,
+                                                                           Consumer<ChannelFutureListener> listener2) {
+        ServerData server = minecraft.getCurrentServer();
+        String nonce;
+        String uuidString;
+        try {
+            nonce = buf.readUtf();
+            uuidString = buf.readUtf();
+        } catch (RuntimeException e) {
+            return CompletableFuture.completedFuture(emptyLoginResponse());
+        }
+        if (server == null) {
+            return CompletableFuture.completedFuture(emptyLoginResponse());
+        }
+        UUID playerUuid;
+        byte[] nonceBytes;
+        try {
+            playerUuid = UUID.fromString(uuidString);
+            nonceBytes = Base64.getDecoder().decode(nonce);
+        } catch (RuntimeException e) {
+            return CompletableFuture.completedFuture(emptyLoginResponse());
+        }
+        String key = ClientKeyStore.get(server.ip, playerUuid);
+        if (key == null) {
+            return CompletableFuture.completedFuture(emptyLoginResponse());
+        }
+        try {
+            FriendlyByteBuf out = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+            out.writeUtf(AuthCrypto.proof(key, nonceBytes, playerUuid));
+            return CompletableFuture.completedFuture(out);
+        } catch (RuntimeException e) {
+            SMPAuth.LOGGER.warn("计算登录期认证证明失败：{}", e.toString());
+            return CompletableFuture.completedFuture(emptyLoginResponse());
+        }
+    }
+
+    private static FriendlyByteBuf emptyLoginResponse() {
+        FriendlyByteBuf out = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        out.writeUtf("");
+        return out;
     }
 }
