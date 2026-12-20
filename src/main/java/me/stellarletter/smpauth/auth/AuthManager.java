@@ -394,6 +394,37 @@ public final class AuthManager {
         say(player, "你的邀请码指定的世界组都不可用，请联系管理员。");
         return false;
     }
+
+    /**
+     * /hub：把已认证玩家送到配置的大厅世界（{@code hub-world}）的出生点。
+     * 不需要任何权限；未认证玩家仍受认证隔离限制，不能使用。
+     */
+    public int teleportToHub(ServerPlayer player) {
+        if (!isAuthenticated(player)) {
+            say(player, "请先完成认证。");
+            return 0;
+        }
+        Identifier id = settings.hubWorld();
+        ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, id));
+        if (level == null) {
+            say(player, "大厅世界（" + id + "）不可用，请联系管理员。");
+            return 0;
+        }
+        boolean teleported;
+        try {
+            teleported = player.teleport(McWorld.spawnTransition(level, player)) != null;
+        } catch (RuntimeException e) {
+            SMPAuth.LOGGER.warn("把 {} 传送到大厅世界 {} 失败：{}", player.getGameProfile().name(), id, e.toString());
+            teleported = false;
+        }
+        if (!teleported) {
+            say(player, "传送回大厅失败，请稍后再试。");
+            return 0;
+        }
+        say(player, "已传送回大厅世界（" + id + "）。");
+        return 1;
+    }
+
     // ------------------------------------------------------------------
     // 网络载荷处理
     // ------------------------------------------------------------------
