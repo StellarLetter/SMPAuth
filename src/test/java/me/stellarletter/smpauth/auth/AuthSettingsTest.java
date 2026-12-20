@@ -37,6 +37,28 @@ class AuthSettingsTest {
     }
 
     @Test
+    void hubWorldDefaultsToOverworldAndIsWrittenToDefaultFile() throws Exception {
+        Path file = dir.resolve("smpauth").resolve("settings.properties");
+        AuthSettings settings = AuthSettings.load(file);
+        assertEquals("minecraft:overworld", settings.hubWorld().toString());
+        assertTrue(Files.readString(file).contains("hub-world=minecraft:overworld"));
+    }
+
+    @Test
+    void canConfigureHubWorld() throws Exception {
+        Path file = dir.resolve("settings.properties");
+        Files.writeString(file, "hub-world=lobby:main\n");
+        assertEquals("lobby:main", AuthSettings.load(file).hubWorld().toString());
+    }
+
+    @Test
+    void invalidHubWorldFallsBackToOverworld() throws Exception {
+        Path file = dir.resolve("settings.properties");
+        Files.writeString(file, "hub-world=NOT A VALID ID\n");
+        assertEquals("minecraft:overworld", AuthSettings.load(file).hubWorld().toString());
+    }
+
+    @Test
     void missingOrInvalidValueFallsBackToEnabled() throws Exception {
         Path file = dir.resolve("settings.properties");
         Files.writeString(file, "something-else=1\n");

@@ -31,6 +31,9 @@ class AuthCommandPolicyTest {
     void blocksOtherCommandsAndInvalidInput() {
         assertFalse(AuthCommandPolicy.isAllowedWhilePending("gamemode creative"));
         assertFalse(AuthCommandPolicy.isAllowedWhilePending("tp 0 64 0"));
+        // /hub 虽然不需要权限，但未认证玩家仍被隔离在登录世界，不能用它离开
+        assertFalse(AuthCommandPolicy.isAllowedWhilePending("hub"));
+        assertFalse(AuthCommandPolicy.isAllowedWhilePending("/hub"));
         // /invite-as 是控制台代玩家建码命令，不属于未认证白名单（不能与 invite 前缀混淆）
         assertFalse(AuthCommandPolicy.isAllowedWhilePending("invite-as Alice 1 1"));
         assertFalse(AuthCommandPolicy.isAllowedWhilePending("/invite-as Alice 1 1"));

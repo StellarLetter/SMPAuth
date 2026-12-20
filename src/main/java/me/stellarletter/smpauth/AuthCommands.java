@@ -31,6 +31,7 @@ import java.util.function.Predicate;
  *       {@code /invite create} 不带参数时按 {@code 0 0} 创建</li>
  *   <li>{@code /login <password>} —— 未认证玩家用密码登录</li>
  *   <li>{@code /set <password>} —— 已认证玩家设置/修改密码；待设置密码的玩家用它完成认证</li>
+ *   <li>{@code /hub} —— 传送回配置的大厅世界出生点（无需权限）</li>
  *   <li>{@code /invite-as <player> [<maxDepth> <maxCount>]} —— 仅服务器控制台/RCON；
  *       等效于该玩家自己执行 {@code /invite create <maxDepth> <maxCount>}（不带参数时为 {@code 0 0}）</li>
  *   <li>{@code /auth [player]} —— 管理员放行（不带参数为放行自己）</li>
@@ -96,6 +97,9 @@ public final class AuthCommands {
         dispatcher.register(Commands.literal("set")
                 .then(Commands.argument("password", StringArgument.greedyString())
                         .executes(AuthCommands::setPassword)));
+
+        // 所有人都能用（不需要 OP/权限）：传送回配置的大厅世界出生点。
+        dispatcher.register(Commands.literal("hub").executes(AuthCommands::hub));
 
         dispatcher.register(Commands.literal("auth")
                 .requires(MANAGE)
@@ -282,6 +286,20 @@ public final class AuthCommands {
             return 0;
         }
         return manager.setPassword(player, StringArgument.getString(context, "password"));
+    }
+
+    private static int hub(CommandContext<CommandSourceStack> context) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) {
+            failure(context.getSource(), "只能在游戏内使用。");
+            return 0;
+        }
+        AuthManager manager = manager(context);
+        if (manager == null) {
+            failure(context.getSource(), "认证模块未加载。");
+            return 0;
+        }
+        return manager.teleportToHub(player);
     }
 
     private static int adminInfo(CommandContext<CommandSourceStack> context) {

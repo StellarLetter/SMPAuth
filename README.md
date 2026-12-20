@@ -21,6 +21,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 | 首次登录没装客户端则要求设置密码，后续先输入密码 | 未检测到客户端时，邀请码/管理员放行通过后弹出“设置密码”对话框；以后进服弹出密码对话框或用 `/login <密码>`。密码为 PBKDF2-HMAC-SHA256（210,000 次迭代、随机 16 字节盐） |
 | 管理员 `/auth [玩家]` 放行，有客户端则自动拿到密钥缓存 | 已认证的 OP 或服务器控制台/RCON 可用 `/auth <玩家>`（`/auth` 对自己已无引导作用）；在线且装了本 mod 客户端时自动下发新密钥并等待客户端回执；无客户端时要求设置密码（已有密码则直接放行）。**未认证玩家（包括 OP）不能使用任何 `/auth` 命令** |
 | 登录后可 `/set` 设置密码 | `/set <密码>`：已认证玩家设置/修改密码；待设置密码的玩家用它完成认证 |
+| 登录后可 `/hub` 传送回大厅世界 | `/hub`：已认证玩家（不需要任何权限/OP）被传送到 `config/smpauth/settings.properties` 中 `hub-world` 指定的世界出生点（默认 `minecraft:overworld`） |
 | 禁止与在线玩家相同的 ID 登录 | 在**原版踢掉旧玩家之前**（登录阶段）检查 UUID/名字；若旧玩家仍在线则拒绝新连接并踢掉新连接。旧玩家保持在线 |
 | 登录/输入邀请码前暂存在 worlds 的登录专用世界，隔离物品栏、冒险模式，登录后回原位 | 独立世界组 `smpauth:login` + 世界 `smpauth:login`（超平坦）。Worlds 按世界组隔离玩家数据：登录组里是空物品栏、冒险模式，原组物品栏/位置原样保留；认证后跨组传送回进入登录世界前记录的原位置 |
 
@@ -54,6 +55,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 | `/invite-as <玩家名\|UUID> [<深度> <数量>]` | 仅控制台 / RCON | **等效于该玩家自己执行 `/invite create [<深度> <数量>]`**：按该玩家的邀请码额度创建子码，创建者/父码记为该玩家，同样沿祖先链扣名额；不带深度/数量时按 `0 0` 创建。目标在线时必须已完成认证，离线时必须是有认证凭据（完成过认证）的档案；同名多档案需用 UUID。游戏内 OP 与命令方块会被拒绝 |
 | `/login <密码>` | 未认证玩家 | 用密码登录（聊天命令兜底；装了客户端的玩家正常会自动认证） |
 | `/set <密码>` | 已认证玩家 / 待设置密码的玩家 | 设置或更新密码；首位玩家第一次没装客户端时用它完成认证 |
+| `/hub` | 已认证玩家（无需权限） | 传送到配置的大厅世界出生点（`hub-world`，默认 `minecraft:overworld`）；未认证玩家仍会被拦截并提示“请先完成认证” |
 | `/auth` | 已认证 OP（对自己已是认证状态，仅提示已认证） | 自我放行仅对已认证账号无实际作用；未认证时不可用 |
 | `/auth <玩家>` | 已认证 OP / 控制台 / RCON | 放行指定在线玩家 |
 | `/auth root <深度> <数量>` | 控制台 / RCON | 创建根邀请码（可创建多张）；游戏内 OP 与命令方块都会被拒绝 |
@@ -61,7 +63,7 @@ SMPAuth 是一套服务端邀请制认证 mod，用来阻止未授权玩家进�
 | `/auth code <邀请码>` | 已认证 OP / 控制台 / RCON | 查看邀请码：类型、深度/数量/剩余名额、状态、创建者、父码、持有者 |
 | `/auth quota <玩家名\|UUID> <最大深度> <最大数量>` | 已认证 OP / 控制台 / RCON（授予新个人根码仅控制台 / RCON） | 提升玩家绑定邀请码的深度/数量上限；玩家没有邀请码时创建并绑定一张个人根码，这一步只能由控制台/RCON 执行 |
 
-登录世界/聊天中，未认证玩家只能执行 `invite`、`login`、`set` 这几个命令名；其他命令（**包括 `/auth`**）都会被拦截并提示“请先完成认证”。
+登录世界/聊天中，未认证玩家只能执行 `invite`、`login`、`set` 这几个命令名；其他命令（**包括 `/auth`、`/hub`**）都会被拦截并提示“请先完成认证”。
 
 ### 邀请码规则（重要）
 
@@ -201,7 +203,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 |---|---|---|
 | 服务端认证数据 | 服务器目录 `config/smpauth/data.json` | 玩家档案（UUID、名字、正版标记、客户端密钥、密码哈希、绑定的邀请码、管理员、原位置等）与邀请码表 |
 | 客户端密钥缓存 | 客户端 `config/smpauth/client-keys.json` | `服务器地址|服务端玩家UUID` → Base64 密钥 |
-| 服务端设置 | 服务器 `config/smpauth/settings.properties` | `premium-check=true/false`：是否进行正版判定（默认 true；纯离线设为 false） |
+| 服务端设置 | 服务器 `config/smpauth/settings.properties` | `premium-check=true/false`：是否进行正版判定（默认 true；纯离线设为 false）；`hub-world=<维度id>`：`/hub` 的目标世界（默认 `minecraft:overworld`，传送到该世界出生点） |
 
 - 写入使用临时文件 + 原子替换；POSIX 环境会把权限设为 `rw-------`。数据文件损坏时会先改名为 `data.json.corrupt-<时间戳>` 留档，再以空库启动（所有人都需要邀请码/管理员放行，不会因此放行未授权玩家）。
 - **注意**：服务端的 `clientKey` 是明文保存的（挑战-响应验证需要服务端持有密钥）；请像保护服务器配置/密钥一样保护 `data.json`。客户端缓存同样是本地文件，拿到该文件的人可以冒用这台客户端。
@@ -238,7 +240,7 @@ Mojang `joinServer` 证明；验证通过则把登录档案换成真实正版 UU
 $env:JAVA_HOME='D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
-.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.4.0.jar
+.\gradlew.bat build               # 产物 build/libs/SMPAuth-1.5.0.jar
 .\gradlew.bat test                # 单元测试（邀请码树/密码/哈希/持久化）
 .\gradlew.bat deployToTestServer  # 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
@@ -249,7 +251,7 @@ cd D:\COSMOS\SMP\mods\SMPAuth
 
 ### 已验证
 
-- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）；`AuthSettings`（默认开启并生成默认文件 / 关闭 / 无效值回落）；`AuthCommandPolicy`（未认证白名单只含 invite/login/set，`/auth` 及其子命令被拒；控制台来源判定仅 `MinecraftServer`/`RconConsoleSource` 返回 true）；`AuthStoreAdminQuotaTest`（提升已有码的深度/数量与剩余名额、不得降低、无邀请码时授予个人码、越界/不存在、重启持久化）；`AuthStoreRecursiveQuotaTest`（沿祖先链逐级扣名额、失败不半扣、撤销沿链返还、子码上限仍受直接父码约束、提额不影响祖先、版本 1 数据迁移重算）；`AuthChatTest`（邀请码片段带 `CopyToClipboard` 点击事件与悬停提示、一条消息多张码都可点击、UUID/小写/超长串/非法字符不被误识别）。
+- `gradlew test`：邀请码生成/归一化、密码哈希与校验、HMAC 证明、邀请码树额度/深度/撤销/恢复、持久化、损坏文件留档；`VerifiedAccountCheck`（在线模式 / 离线 UUID / 非离线 UUID / 改名 / 空值）；`AuthSettings`（默认开启并生成默认文件 / 关闭 / 无效值回落 / `hub-world` 默认主世界、可配置、无效值回落）；`AuthCommandPolicy`（未认证白名单只含 invite/login/set，`/auth` 及其子命令与 `/hub` 被拒；控制台来源判定仅 `MinecraftServer`/`RconConsoleSource` 返回 true）；`AuthStoreAdminQuotaTest`（提升已有码的深度/数量与剩余名额、不得降低、无邀请码时授予个人码、越界/不存在、重启持久化）；`AuthStoreRecursiveQuotaTest`（沿祖先链逐级扣名额、失败不半扣、撤销沿链返还、子码上限仍受直接父码约束、提额不影响祖先、版本 1 数据迁移重算）；`AuthChatTest`（邀请码片段带 `CopyToClipboard` 点击事件与悬停提示、一条消息多张码都可点击、UUID/小写/超长串/非法字符不被误识别）。
 - 独立临时测试服（与本地测试服隔离，端口 25577）+ Minecraft 26.4 客户端实机：
   - 服务端启动、登录世界 `smpauth:login` 创建与复用、组件与 Mixin 正常加载。
   - 未认证 OP 在登录世界输入 `/auth` 被拦截（界面提示“请先完成认证”，`data.json` 无审批/密钥）；随后由 RCON 控制台执行 `/auth root 1 1` 成功创建根码 → 客户端 `/invite <码>` → 自动下发密钥 → 客户端收到并回执 → 数据落盘（`clientKey`、`inviteCode`、`premium=false`）→ 回到原世界。

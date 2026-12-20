@@ -48,6 +48,17 @@ class AuthCommandsTest {
     }
 
     @Test
+    void hubIsRegisteredWithoutPermissionRequirement() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        AuthCommands.register(dispatcher);
+        CommandNode<CommandSourceStack> hub = dispatcher.getRoot().getChild("hub");
+        assertNotNull(hub);
+        assertNotNull(hub.getCommand());
+        // 无权限要求：任何来源（包括普通玩家）默认都满足
+        assertTrue(hub.getRequirement().test(null));
+    }
+
+    @Test
     void inviteCreateTreeStillAcceptsNoArguments() {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         AuthCommands.register(dispatcher);
