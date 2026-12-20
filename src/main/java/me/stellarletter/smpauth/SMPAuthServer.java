@@ -5,6 +5,7 @@ import me.stellarletter.smpauth.mixin.ServerCommonPacketListenerImplAccessor;
 import me.stellarletter.smpauth.net.AuthKeyAckPayload;
 import me.stellarletter.smpauth.net.AuthProofPayload;
 import me.stellarletter.smpauth.net.AuthUnavailablePayload;
+import me.stellarletter.smpauth.net.LoginAuth;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -32,6 +33,8 @@ public final class SMPAuthServer {
     }
 
     public static void init() {
+        LoginAuth.init();
+
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 AuthCommands.register(dispatcher));
 

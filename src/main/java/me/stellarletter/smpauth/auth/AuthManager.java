@@ -7,6 +7,9 @@ import me.stellarletter.smpauth.data.AuthStore;
 import me.stellarletter.smpauth.data.InviteCode;
 import me.stellarletter.smpauth.data.PlayerRecord;
 import me.stellarletter.smpauth.mixin.ServerCommonPacketListenerImplAccessor;
+import dev.wroud.mc.worlds.manager.group.WorldGroup;
+import dev.wroud.mc.worlds.manager.group.WorldKind;
+import dev.wroud.mc.worlds.manager.group.WorldGroups;
 import me.stellarletter.smpauth.net.AuthChallengePayload;
 import me.stellarletter.smpauth.net.AuthKeyPayload;
 import me.stellarletter.smpauth.ui.AuthChat;
@@ -29,6 +32,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -62,8 +66,6 @@ public final class AuthManager {
     private enum Stage {
         /** 还没被送进登录世界 */
         QUEUED,
-        /** 已请求传送到登录世界，等待跨组切换完成 */
-        MOVING,
         /** 已发送挑战 nonce，等待客户端证明/不可用回报 */
         CHALLENGE,
         /** 等待输入邀请码 */
@@ -95,6 +97,13 @@ public final class AuthManager {
         int failures;
         long lastAttemptMs;
         long lockedUntilMs;
+        /** 未认证就地拦截的冻结位置（每 tick 钉回）。 */
+        boolean frozen;
+        double freezeX;
+        double freezeY;
+        double freezeZ;
+        float freezeYaw;
+        float freezePitch;
 
         Session(UUID uuid, Connection connection) {
             this.uuid = uuid;
@@ -105,23 +114,23 @@ public final class AuthManager {
     private final MinecraftServer server;
     private final AuthStore store;
     private final AuthSettings settings;
-    private final LoginWorldService loginWorld;
+    private final LoginAttemptTracker attemptTracker = new LoginAttemptTracker();
     private final Map<UUID, Session> sessions = new HashMap<>();
     /** UUID → 已通过认证的 TCP 连接 */
     private final Map<UUID, Connection> authenticated = new HashMap<>();
+    /** 越权传送的节流时间（UUID → 上次传送的时间戳）。 */
+    private final Map<UUID, Long> forbiddenExpelledAt = new HashMap<>();
 
     public AuthManager(MinecraftServer server) {
         this.server = server;
         java.nio.file.Path configDir = server.getServerDirectory().resolve("config").resolve(SMPAuth.MOD_ID);
         this.store = new AuthStore(configDir.resolve("data.json"));
         this.settings = AuthSettings.load(configDir.resolve(AuthSettings.FILE_NAME));
-        this.loginWorld = new LoginWorldService(server);
     }
 
     public void start() {
-        loginWorld.ensureSetup();
-        SMPAuth.LOGGER.info("SMPAuth 已启动：玩家档案 {} 个，邀请码 {} 张，登录世界 {}，正版判定 {}",
-                store.playerCount(), store.inviteCount(), LoginWorldService.WORLD_ID,
+        SMPAuth.LOGGER.info("SMPAuth 已启动：玩家档案 {} 个，邀请码 {} 张，正版判定 {}",
+                store.playerCount(), store.inviteCount(),
                 settings.premiumCheck() ? "开启" : "关闭（premium 固定为 false）");
     }
 
@@ -129,6 +138,7 @@ public final class AuthManager {
         store.save();
         sessions.clear();
         authenticated.clear();
+        attemptTracker.clear();
     }
 
     // ------------------------------------------------------------------
@@ -159,9 +169,20 @@ public final class AuthManager {
         if (oldAuth != null && oldAuth != conn) {
             authenticated.remove(uuid);
         }
+
+        // 登录阶段（QUERY_START）已用本地密钥通过挑战：直接认证，不进任何登录世界。
+        if (me.stellarletter.smpauth.net.LoginAuth.takeVerified(conn, uuid)) {
+            completeAuth(player, null, "客户端密钥验证成功（登录期）");
+            return;
+        }
+
         Session existingSession = sessions.get(uuid);
         if (existingSession == null || existingSession.connection != conn) {
-            sessions.put(uuid, new Session(uuid, conn));
+            Session session = new Session(uuid, conn);
+            session.firstSeenMs = System.currentTimeMillis();
+            sessions.put(uuid, session);
+            // 登录阶段已确定未通过：就地拦截，直接进入对应的认证阶段（邀请码/密码/管理员）。
+            enterLogin(player, session, server.getTickCount());
         }
     }
 
@@ -186,14 +207,14 @@ public final class AuthManager {
             boolean authed = conn != null && authenticated.get(uuid) == conn;
 
             if (authed) {
-                if (loginWorld.isLoginWorld(player)) {
-                    returnHome(player);
-                } else {
-                    PlayerRecord record = store.player(uuid);
-                    if (record != null && record.homeWorld != null) {
-                        record.clearHome();
-                        store.save();
-                    }
+                if (!isAllowedArea(player)) {
+                    expelFromForbiddenArea(player, uuid);
+                    continue;
+                }
+                PlayerRecord record = store.player(uuid);
+                if (record != null && record.homeWorld != null) {
+                    record.clearHome();
+                    store.save();
                 }
                 continue;
             }
@@ -213,37 +234,20 @@ public final class AuthManager {
                 continue;
             }
 
-            if (!loginWorld.isLoginWorld(player)) {
-                if (session.stage == Stage.QUEUED) {
-                    rememberHome(player);
-                    if (loginWorld.teleportToLogin(player)) {
-                        session.stage = Stage.MOVING;
-                        session.stageTick = nowTick;
-                    }
-                } else if (session.stage == Stage.MOVING) {
-                    if (nowTick - session.stageTick > 20 && loginWorld.teleportToLogin(player)) {
-                        session.stageTick = nowTick;
-                    }
-                } else if (loginWorld.teleportToLogin(player)) {
-                    // 不该出现在登录世界之外；拉回去
-                    session.stage = Stage.MOVING;
-                    session.stageTick = nowTick;
-                    if (session.nonce != null) {
-                        session.nonce = null;
-                    }
-                }
-                continue;
+            // 登录世界已取消：未认证玩家留在原地，每 tick 把位置钉回冻结点。
+            if (!session.frozen) {
+                session.frozen = true;
+                session.freezeX = player.getX();
+                session.freezeY = player.getY();
+                session.freezeZ = player.getZ();
+                session.freezeYaw = player.getYRot();
+                session.freezePitch = player.getXRot();
             }
-
-            loginWorld.enforce(player);
-
+            player.snapTo(session.freezeX, session.freezeY, session.freezeZ, session.freezeYaw, session.freezePitch);
+            if (session.stage == Stage.QUEUED) {
+                enterLogin(player, session, nowTick);
+            }
             switch (session.stage) {
-                case QUEUED, MOVING -> enterLogin(player, session, nowTick);
-                case CHALLENGE -> {
-                    if (nowTick - session.stageTick > CHALLENGE_TIMEOUT_TICKS) {
-                        challengeFailed(player, session, false);
-                    }
-                }
                 case ISSUING_KEY -> {
                     if (nowTick - session.stageTick > KEY_ACK_TIMEOUT_TICKS) {
                         keyAckTimedOut(player, session);
@@ -255,6 +259,20 @@ public final class AuthManager {
         }
     }
 
+    /** 已认证玩家当前所在世界组不在权限范围内：立刻传送回去（统一走 returnHome 的权限内回退逻辑）。 */
+    private void expelFromForbiddenArea(ServerPlayer player, UUID uuid) {
+        long nowMs = System.currentTimeMillis();
+        long last = forbiddenExpelledAt.getOrDefault(uuid, 0L);
+        if (nowMs - last < 1000L) {
+            return;
+        }
+        forbiddenExpelledAt.put(uuid, nowMs);
+        if (isAllowedArea(player) || ensureAllowedHome(player)) {
+            return;
+        }
+        String group = player.level() == null ? "?" : groupOf(player.level().dimension().identifier()).toString();
+        say(player, "该世界组（" + group + "）不在你邀请码的权限范围内，已传送回去。");
+    }
     private void enterLogin(ServerPlayer player, Session session, int nowTick) {
         session.stageTick = nowTick;
         if (session.pendingApproval) {
@@ -263,26 +281,29 @@ public final class AuthManager {
             return;
         }
         PlayerRecord record = store.player(player.getUUID());
-        boolean client = ServerPlayNetworking.canSend(player, AuthChallengePayload.TYPE);
-
-        if (record != null && record.clientKey != null && client) {
-            byte[] nonce = AuthCrypto.randomBytes(AuthCrypto.NONCE_BYTES);
-            session.nonce = nonce;
-            session.stage = Stage.CHALLENGE;
-            ServerPlayNetworking.send(player, new AuthChallengePayload(
-                    Base64.getEncoder().encodeToString(nonce), player.getUUID().toString()));
-            say(player, "正在验证客户端密钥…");
+        if (record != null && record.clientKey != null) {
+            // 登录阶段的密钥挑战没通过（没装客户端/没缓存/验签失败/超时）：
+            // 就地拦截，不再在游戏内重发挑战，直接走密码 / 管理员放行。
+            long locked = attemptTracker.lockedSeconds(player.getUUID());
+            if (locked > 0) {
+                session.stage = Stage.WAITING_ADMIN;
+                say(player, "尝试过于频繁，请 " + locked + " 秒后再试。若密钥缓存已丢失，请让管理员执行 /auth "
+                        + player.getGameProfile().name() + " 放行。");
+                return;
+            }
+            if (record.password != null) {
+                session.stage = Stage.PASSWORD;
+                AuthDialogs.openPassword(player, null);
+                return;
+            }
+            session.stage = Stage.WAITING_ADMIN;
+            say(player, "此账号绑定了客户端密钥，但本次登录未通过密钥验证。请使用原来的客户端，或让管理员执行 /auth "
+                    + player.getGameProfile().name() + " 放行。");
             return;
         }
         if (record != null && record.password != null) {
             session.stage = Stage.PASSWORD;
             AuthDialogs.openPassword(player, null);
-            return;
-        }
-        if (record != null && record.clientKey != null) {
-            session.stage = Stage.WAITING_ADMIN;
-            say(player, "此账号绑定了客户端密钥，但当前未检测到已缓存密钥的客户端。请使用原来的客户端，或让管理员执行 /auth "
-                    + player.getGameProfile().name() + " 放行。");
             return;
         }
         session.stage = Stage.INVITE;
@@ -291,103 +312,96 @@ public final class AuthManager {
                 : null);
     }
 
-    private void rememberHome(ServerPlayer player) {
-        PlayerRecord record = store.playerOrCreate(player.getUUID(), player.getGameProfile().name());
-        if (record.homeWorld != null) {
-            return;
-        }
-        record.homeGroup = McWorld.groupOf(player).toString();
-        record.homeWorld = player.level().dimension().identifier().toString();
-        record.homeX = player.getX();
-        record.homeY = player.getY();
-        record.homeZ = player.getZ();
-        record.homeYaw = player.getYRot();
-        record.homePitch = player.getXRot();
-        store.save();
+    /** 世界组 ID 的默认组回退：找不到组时返回默认组 minecraft:overworld。 */
+    private Identifier groupOf(Identifier world) {
+        dev.wroud.mc.worlds.McWorld worlds = McWorld.of(server);
+        Identifier group = worlds.groupOf(world);
+        return group != null ? group : WorldGroups.DEFAULT;
     }
 
-    /**
-     * 认证成功后的跨组传送：回到进入登录世界前记录的位置。
-     * 目标世界不可用（被删/未加载/组已变）时退回主世界出生点并清掉失效记录。
-     */
-    private boolean returnHome(ServerPlayer player) {
-        PlayerRecord record = store.player(player.getUUID());
-        if (record != null && record.hasHome()) {
-            Identifier dimension = Identifier.tryParse(record.homeWorld);
-            ServerLevel level = dimension == null
-                    ? null
-                    : server.getLevel(ResourceKey.create(Registries.DIMENSION, dimension));
-            boolean groupMatches = level != null
-                    && (record.homeGroup == null || record.homeGroup.equals(McWorld.groupOf(level).toString()));
-            if (level != null && groupMatches && !LoginWorldService.GROUP_ID.equals(McWorld.groupOf(level))) {
-                try {
-                    TeleportTransition transition = new TeleportTransition(
-                            level,
-                            new Vec3(record.homeX, record.homeY, record.homeZ),
-                            Vec3.ZERO,
-                            record.homeYaw == null ? 0.0F : record.homeYaw,
-                            record.homePitch == null ? 0.0F : record.homePitch,
-                            TeleportTransition.DO_NOTHING);
-                    if (player.teleport(transition) != null) {
-                        return true;
-                    }
-                } catch (RuntimeException e) {
-                    SMPAuth.LOGGER.warn("把 {} 传回原位置失败：{}", player.getGameProfile().name(), e.toString());
-                }
-            }
-            say(player, "原位置所在世界不可用，已改为返回主世界出生点。");
-            record.clearHome();
-            store.save();
+    /** 允许的世界组里“默认”的一个
+/** 玩家当前所在世界组是否在其邀请码的权限范围内。 */
+    public boolean isAllowedArea(ServerPlayer player) {
+        if (player == null || player.level() == null) {
+            return true;
         }
-        ServerLevel overworld = server.overworld();
-        if (overworld == null) {
+        List<String> allowed = store.playerAllowedGroups(player.getUUID());
+        if (allowed == null || allowed.isEmpty()) {
+            return true;
+        }
+        Identifier group = groupOf(player.level().dimension().identifier());
+        return group != null && allowed.contains(group.toString());
+    }
+
+    /** 允许的世界组里“默认”的一个：按 Worlds 世界组顺序取第一个存在且可用的组。 */
+    public WorldGroup firstAllowedGroup(ServerPlayer player) {
+        List<String> allowed = store.playerAllowedGroups(player.getUUID());
+        McWorld worlds = McWorld.of(server);
+        if (allowed == null || allowed.isEmpty()) {
+            WorldGroup group = worlds.group(McWorld.DEFAULT_GROUP);
+            return group != null ? group : worlds.group(WorldGroups.DEFAULT);
+        }
+        for (String id : allowed) {
+            Identifier groupId = Identifier.tryParse(id);
+            if (groupId == null) {
+                continue;
+            }
+            WorldGroup group = worlds.group(groupId);
+            if (group != null && !group.isDeleted() && !group.members().isEmpty()) {
+                return group;
+            }
+        }
+        return null;
+    }
+
+    /** 把玩家送回其权限范围内某个 WorldGroup 的主世界出生点（当前位置不在权限范围时使用）。 */
+    private boolean enterAllowedGroup(ServerPlayer player) {
+        WorldGroup group = firstAllowedGroup(player);
+        if (group == null) {
+            say(player, "你的邀请码没有任何可用的世界组，请联系管理员。");
             return false;
         }
         try {
-            return player.teleport(McWorld.spawnTransition(overworld, player)) != null;
+            Identifier main = group.main(WorldKind.OVERWORLD) != null ? group.main(WorldKind.OVERWORLD)
+                    : group.members().isEmpty() ? null : group.members().iterator().next();
+            if (main != null) {
+                ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, main));
+                if (level != null && player.teleport(McWorld.spawnTransition(level, player)) != null) {
+                    return true;
+                }
+            }
         } catch (RuntimeException e) {
-            SMPAuth.LOGGER.warn("把 {} 传回主世界失败：{}", player.getGameProfile().name(), e.toString());
-            return false;
+            SMPAuth.LOGGER.warn("把 {} 送入世界组 {} 失败：{}", player.getGameProfile().name(), group.id(), e.toString());
         }
+        return false;
     }
 
+    /**
+     * 认证成功后的兜底：玩家本来就是原地加入服务器，不再有“登录世界 → 传回原位”的往返。
+     * 若其当前位置不在邀请码限定的世界组内，才传送到权限内第一个世界组的出生点。
+     */
+    private boolean ensureAllowedHome(ServerPlayer player) {
+        PlayerRecord record = store.player(player.getUUID());
+        if (record != null && record.homeWorld != null) {
+            record.clearHome();
+            store.save();
+        }
+        if (isAllowedArea(player)) {
+            return true;
+        }
+        if (enterAllowedGroup(player)) {
+            return true;
+        }
+        say(player, "你的邀请码指定的世界组都不可用，请联系管理员。");
+        return false;
+    }
     // ------------------------------------------------------------------
     // 网络载荷处理
     // ------------------------------------------------------------------
 
-    public void onProof(ServerPlayer player, String mac) {
-        Session session = sessions.get(player.getUUID());
-        if (session == null || session.connection != connectionOf(player) || session.stage != Stage.CHALLENGE
-                || session.nonce == null) {
-            return;
-        }
-        PlayerRecord record = store.player(player.getUUID());
-        if (record == null || record.clientKey == null) {
-            return;
-        }
-        if (server.getTickCount() - session.stageTick > CHALLENGE_TIMEOUT_TICKS) {
-            challengeFailed(player, session, false);
-            return;
-        }
-        if (AuthCrypto.verifyProof(record.clientKey, session.nonce, player.getUUID(), mac)) {
-            session.nonce = null;
-            completeAuth(player, session, "客户端密钥验证成功");
-        } else {
-            challengeFailed(player, session, true);
-        }
-    }
+    public void onProof(ServerPlayer player, String mac) {}
 
-    public void onUnavailable(ServerPlayer player, int protocolVersion) {
-        Session session = sessions.get(player.getUUID());
-        if (session == null || session.connection != connectionOf(player) || session.stage != Stage.CHALLENGE
-                || session.nonce == null) {
-            return;
-        }
-        if (protocolVersion != me.stellarletter.smpauth.net.AuthUnavailablePayload.PROTOCOL_VERSION) {
-            return;
-        }
-        challengeFailed(player, session, false);
-    }
+    public void onUnavailable(ServerPlayer player, int protocolVersion) {}
 
     public void onKeyAck(ServerPlayer player, long issueId) {
         Session session = sessions.get(player.getUUID());
@@ -401,22 +415,6 @@ public final class AuthManager {
         record.clientKey = Base64.getEncoder().encodeToString(key);
         store.save();
         completeAuth(player, session, "客户端密钥已保存");
-    }
-
-    private void challengeFailed(ServerPlayer player, Session session, boolean wrongProof) {
-        session.nonce = null;
-        PlayerRecord record = store.player(player.getUUID());
-        if (record != null && record.password != null) {
-            session.stage = Stage.PASSWORD;
-            session.stageTick = server.getTickCount();
-            AuthDialogs.openPassword(player, wrongProof
-                    ? "客户端密钥不正确。请输入密码。"
-                    : "未检测到客户端的密钥缓存。请输入密码。");
-        } else {
-            session.stage = Stage.WAITING_ADMIN;
-            say(player, (wrongProof ? "客户端密钥不正确。" : "客户端密钥未响应。")
-                    + "若密钥缓存已丢失，请让管理员执行 /auth " + player.getGameProfile().name() + " 放行。");
-        }
     }
 
     private void keyAckTimedOut(ServerPlayer player, Session session) {
@@ -463,8 +461,8 @@ public final class AuthManager {
 
         SMPAuth.LOGGER.info("{} 通过认证（premium={}，{}）", record.name, record.premium, reason);
         say(player, reason + "，认证成功。");
-        if (loginWorld.isLoginWorld(player)) {
-            returnHome(player);
+        if (!isAllowedArea(player)) {
+            ensureAllowedHome(player);
         }
     }
 
@@ -478,10 +476,6 @@ public final class AuthManager {
             return 0;
         }
         Session session = session(player);
-        if (!loginWorld.isLoginWorld(player)) {
-            say(player, "请稍候，正在把你送入登录世界。");
-            return 0;
-        }
         if (session.stage == Stage.ISSUING_KEY || session.stage == Stage.SET_PASSWORD) {
             say(player, "当前正在完成认证，请稍候。");
             return 0;
@@ -502,7 +496,7 @@ public final class AuthManager {
             AuthDialogs.openInvite(player, "邀请码无效：" + e.getMessage());
             return 0;
         }
-        session.failures = 0;
+        attemptTracker.reset(player.getUUID());
         session.pendingApproval = false;
         say(player, "邀请码验证成功。");
         if (ServerPlayNetworking.canSend(player, AuthKeyPayload.TYPE)) {
@@ -516,15 +510,15 @@ public final class AuthManager {
         return 1;
     }
 
-    public int createInvite(ServerPlayer player, int maxDepth, int maxCount) {
+    public int createInvite(ServerPlayer player, int maxDepth, int maxCount, String groupsCsv) {
         if (!isAuthenticated(player)) {
             say(player, "请先完成认证。");
             return 0;
         }
         try {
-            InviteCode created = store.createChild(player.getUUID(), maxDepth, maxCount);
+            InviteCode created = store.createChild(player.getUUID(), maxDepth, maxCount, parseGroupsCsv(groupsCsv));
             say(player, "已创建邀请码 " + AuthCrypto.formatCode(created.code) + "（最大深度 " + created.maxDepth
-                    + "，最大数量 " + created.maxCount + "）。");
+                    + "，最大数量 " + created.maxCount + "，世界组 " + AuthStore.groupsLabel(created.allowedGroups) + "）。");
             return 1;
         } catch (AuthException e) {
             say(player, e.getMessage());
@@ -540,7 +534,7 @@ public final class AuthManager {
      * <p>目标在线时要求当前连接已完成认证（与该玩家自己输入命令一致）；目标离线时按档案判断，
      * 只允许已完成过认证（已有凭据）的档案，同名多档案时要求改用 UUID。</p>
      */
-    public String adminCreateInviteAs(String query, int maxDepth, int maxCount) {
+    public String adminCreateInviteAs(String query, int maxDepth, int maxCount, String groupsCsv) {
         UUID ownerUuid;
         String ownerName;
         ServerPlayer online = findOnlinePlayer(query);
@@ -566,16 +560,178 @@ public final class AuthManager {
             ownerName = record.name;
         }
         try {
-            InviteCode created = store.createChild(ownerUuid, maxDepth, maxCount);
-            SMPAuth.LOGGER.info("控制台/RCON 代 {}（{}）创建邀请码 {}（最大深度 {}，最大数量 {}）",
-                    ownerName, ownerUuid, AuthCrypto.formatCode(created.code), created.maxDepth, created.maxCount);
+            InviteCode created = store.createChild(ownerUuid, maxDepth, maxCount, AuthManager.parseGroupsCsv(groupsCsv));
+            SMPAuth.LOGGER.info("控制台/RCON 代 {}（{}）创建邀请码 {}（最大深度 {}，最大数量 {}，世界组 {}）",
+                    ownerName, ownerUuid, AuthCrypto.formatCode(created.code), created.maxDepth, created.maxCount,
+                    AuthStore.groupsLabel(created.allowedGroups));
             return "已代 " + ownerName + " 创建邀请码 " + AuthCrypto.formatCode(created.code)
-                    + "（最大深度 " + created.maxDepth + "，最大数量 " + created.maxCount + "）。";
+                    + "（最大深度 " + created.maxDepth + "，最大数量 " + created.maxCount
+                    + "，世界组 " + AuthStore.groupsLabel(created.allowedGroups) + "）。";
         } catch (AuthException e) {
             throw new AuthException("无法代 " + ownerName + " 创建邀请码：" + e.getMessage());
         }
     }
 
+    /** /invite multiple：创建可复用邀请码（每次兑换生成 前缀#序号 子码，共用这份额度与权限范围）。 */
+    public int createReusableInvite(ServerPlayer player, int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        if (!isAuthenticated(player)) {
+            say(player, "请先完成认证。");
+            return 0;
+        }
+        try {
+            List<String> groups = parseGroupsCsv(groupsCsv);
+            InviteCode created = store.createReusableChild(player.getUUID(), maxDepth, maxCount, maxUses, groups);
+            say(player, "已创建可复用邀请码 " + AuthCrypto.formatCode(created.code) + "（最大深度 " + created.maxDepth
+                    + "，最大数量 " + created.maxCount + "，可兑换 " + (created.maxUses == null ? "不限次数" : created.maxUses + " 次")
+                    + "，世界组 " + AuthStore.groupsLabel(created.allowedGroups)
+                    + "）。每次兑换会生成 " + AuthCrypto.formatCode(created.code) + "#1、" + AuthCrypto.formatCode(created.code)
+                    + "#2… 等序号子码，兑换后可用 /auth code <码> 查看。");
+            return 1;
+        } catch (AuthException e) {
+            say(player, e.getMessage());
+            return 0;
+        }
+    }
+
+    /** 控制台/RCON：/invite-multiple-as <玩家> [<深度> <数量> <次数> [<世界组>]]（代玩家创建可复用码）。 */
+    public String adminCreateReusableAs(String query, int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        UUID ownerUuid;
+        String ownerName;
+        ServerPlayer online = findOnlinePlayer(query);
+        if (online != null) {
+            ownerUuid = online.getUUID();
+            ownerName = online.getGameProfile().name();
+            if (!isAuthenticated(online)) {
+                throw new AuthException("玩家 " + ownerName + " 尚未完成认证，不能创建邀请码");
+            }
+        } else {
+            List<PlayerRecord> records = resolveRecords(query);
+            if (records.isEmpty()) {
+                throw new AuthException("找不到玩家档案或在线玩家：" + query);
+            }
+            if (records.size() > 1) {
+                throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
+            }
+            PlayerRecord record = records.get(0);
+            if (!record.hasCredential()) {
+                throw new AuthException("玩家 " + record.name + " 尚未完成认证，不能创建邀请码");
+            }
+            ownerUuid = UUID.fromString(record.uuid);
+            ownerName = record.name;
+        }
+        try {
+            List<String> groups = parseGroupsCsv(groupsCsv);
+            InviteCode created = store.createReusableChild(ownerUuid, maxDepth, maxCount, maxUses, groups);
+            SMPAuth.LOGGER.info("控制台/RCON 代 {}（{}）创建可复用邀请码 {}（深度 {}，数量 {}，次数 {}，世界组 {}）",
+                    ownerName, ownerUuid, AuthCrypto.formatCode(created.code), created.maxDepth, created.maxCount,
+                    created.maxUses == null ? "不限" : created.maxUses, AuthStore.groupsLabel(created.allowedGroups));
+            return "已代 " + ownerName + " 创建可复用邀请码 " + AuthCrypto.formatCode(created.code)
+                    + "（最大深度 " + created.maxDepth + "，最大数量 " + created.maxCount + "，可兑换 "
+                    + (created.maxUses == null ? "不限次数" : created.maxUses + " 次")
+                    + "，世界组 " + AuthStore.groupsLabel(created.allowedGroups) + "）。";
+        } catch (AuthException e) {
+            throw new AuthException("无法代 " + ownerName + " 创建可复用邀请码：" + e.getMessage());
+        }
+    }
+
+    public List<String> adminDescribeInvite(String rawCode) {
+        List<String> lines = new ArrayList<>();
+        InviteCode invite = store.invite(rawCode);
+        if (invite == null) {
+            lines.add("邀请码格式不正确或不存在：" + (rawCode == null ? "" : rawCode.trim())
+                    + "（应为 12 位字母数字或可复用码的 前缀#序号）");
+            return lines;
+        }
+        lines.add("邀请码 " + AuthStore.format(invite.code));
+        lines.add("类型：" + (invite.base != null ? "可复用邀请码的序号子码（父码 "
+                + AuthStore.format(invite.base) + "）" : invite.reusable ? "可复用邀请码" : invite.root ? "根邀请码" : "子邀请码"));
+        lines.add("深度上限 " + invite.maxDepth + " / 数量上限 " + invite.maxCount + " / 剩余名额 " + invite.remaining);
+        lines.add("权限范围（世界组）：" + AuthStore.groupsLabel(invite.allowedGroups));
+        String status;
+        if (invite.revoked) {
+            status = "已撤销";
+        } else if (invite.reusable) {
+            status = "可兑换 " + (invite.maxUses == null ? "不限次数" : "共 " + invite.maxUses + " 次")
+                    + "，已兑换 " + invite.uses + " 次";
+        } else if (invite.owner == null) {
+            status = "未使用";
+        } else {
+            status = "已被绑定（" + invite.ownerName + "，" + invite.owner + "）";
+        }
+        lines.add("状态：" + status);
+        lines.add("创建者：" + (invite.creator == null ? "管理员/系统" : displayName(invite.creator))
+                + " / 父码：" + (invite.parent == null ? "无" : AuthStore.format(invite.parent)));
+        lines.add("创建时间 " + formatTime(invite.createdAt) + " / 兑换时间 " + formatTime(invite.redeemedAt));
+        if (invite.reusable) {
+            List<InviteCode> children = store.numberedChildren(invite.code);
+            lines.add("已生成的序号子码 " + children.size() + " 个：");
+            for (InviteCode child : children) {
+                lines.add("  " + AuthStore.format(child.code) + "  "
+                        + (child.revoked ? "已撤销" : child.owner == null ? "未使用" : "已被 " + child.ownerName + " 绑定"));
+            }
+        }
+        if (invite.owner != null) {
+            lines.add("持有者在线状态：" + onlineState(UUID.fromString(invite.owner)));
+        }
+        return lines;
+    }
+
+    /** 管理员设置邀请码的世界组权限范围（空 = 全部）；返回反馈文本。 */
+    public String adminSetAllowedGroups(String rawCode, String groupsCsv) {
+        List<String> groups = parseGroupsCsv(groupsCsv);
+        InviteCode invite = store.setAllowedGroups(rawCode, groups);
+        return "已将邀请码 " + AuthStore.format(invite.code) + " 的权限范围设为："
+                + AuthStore.groupsLabel(invite.allowedGroups) + "（对该码及其序号子码的持有者立即生效）。";
+    }
+
+    /** 管理员设置玩家的权限范围（可为 全部，或该玩家当前邀请码范围内的子集）；返回反馈文本。 */
+    public String adminSetPlayerGroups(String query, String groupsCsv) {
+        List<PlayerRecord> records = resolveRecords(query);
+        if (records.isEmpty()) {
+            throw new AuthException("找不到玩家档案：" + query);
+        }
+        if (records.size() > 1) {
+            throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
+        }
+        PlayerRecord record = records.get(0);
+        List<String> groups = parseGroupsCsv(groupsCsv);
+        if (groups.isEmpty()) {
+            store.setUnrestricted(UUID.fromString(record.uuid), true);
+            return "已将 " + record.name + " 的权限范围设为：全部世界组。";
+        }
+        List<String> codeScope = store.playerAllowedGroups(UUID.fromString(record.uuid));
+        if (codeScope != null && !codeScope.isEmpty()) {
+            for (String group : groups) {
+                if (!codeScope.contains(group)) {
+                    throw new AuthException("世界组 " + group + " 不在该玩家邀请码的权限范围内（"
+                            + String.join(", ", codeScope) + "）");
+                }
+            }
+        }
+        InviteCode invite = record.inviteCode == null ? null : store.plainInvite(record.inviteCode);
+        if (invite == null) {
+            throw new AuthException("该玩家没有邀请码，无法从邀请码继承范围；权限范围来自邀请码");
+        }
+        InviteCode base = store.inviteOrBase(invite.code);
+        if (base != null) {
+            store.setAllowedGroups(base.code, groups);
+        }
+        store.setUnrestricted(UUID.fromString(record.uuid), false);
+        return "已将 " + record.name + " 所在邀请码的权限范围设为：" + String.join(", ", groups)
+                + "（同一邀请码的其他序号持有者一并生效）。";
+    }
+
+    /** 控制台/RCON：/auth multi-root [<深度> <数量> <次数> [<世界组>]] 创建可复用根码。 */
+    public InviteCode createReusableRoot(int maxDepth, int maxCount, int maxUses, String groupsCsv) {
+        return store.createReusableRoot(maxDepth, maxCount, maxUses, parseGroupsCsv(groupsCsv));
+    }
+
+    public static List<String> parseGroupsCsv(String csv) {
+        if (csv == null || csv.isBlank() || "all".equalsIgnoreCase(csv.trim()) || "*".equals(csv.trim())) {
+            return List.of();
+        }
+        return Arrays.asList(csv.split(","));
+    }
     public int listInvites(ServerPlayer player) {
         if (!isAuthenticated(player)) {
             say(player, "请先完成认证。");
@@ -588,7 +744,16 @@ public final class AuthManager {
         }
         say(player, "你创建的邀请码：");
         for (InviteCode invite : invites) {
-            say(player, "  " + AuthStore.describe(invite));
+            String line = AuthStore.describe(invite);
+            if (invite.reusable && invite.revoked) {
+                line = line.replace("已撤销", "已撤销（不再可兑换）");
+            }
+            say(player, "  " + line);
+            if (invite.reusable) {
+                for (InviteCode child : store.numberedChildren(invite.code)) {
+                    say(player, "     └ " + AuthStore.describe(child));
+                }
+            }
         }
         return 1;
     }
@@ -674,37 +839,13 @@ public final class AuthManager {
                         ? record.inviteCode + "（记录缺失）"
                         : AuthStore.describe(invite)));
             }
+            List<String> scope = store.playerAllowedGroups(UUID.fromString(record.uuid));
+            lines.add("权限范围（世界组）：" + AuthStore.groupsLabel(scope)
+                    + (store.isUnrestricted(UUID.fromString(record.uuid)) ? "（管理员已授予全部权限）" : ""));
             lines.add("管理员放行：" + (record.approvedBy == null ? "无" : record.approvedBy));
             lines.add("时间：首次出现 " + formatTime(record.firstSeen)
                     + " / 首次认证 " + formatTime(record.firstAuthAt)
                     + " / 最近认证 " + formatTime(record.lastAuthAt));
-        }
-        return lines;
-    }
-
-    /** 管理员查看某张邀请码的详细状态；query 为邀请码（可带连字符）。 */
-    public List<String> adminDescribeInvite(String rawCode) {
-        List<String> lines = new ArrayList<>();
-        String normalized = AuthCrypto.normalizeCode(rawCode);
-        if (normalized == null) {
-            lines.add("邀请码格式不正确（应为 12 位字母数字，可带连字符）");
-            return lines;
-        }
-        InviteCode invite = store.invite(normalized);
-        if (invite == null) {
-            lines.add("邀请码不存在：" + AuthCrypto.formatCode(normalized));
-            return lines;
-        }
-        lines.add("邀请码 " + AuthCrypto.formatCode(invite.code));
-        lines.add("类型：" + (invite.root ? "根邀请码" : "子邀请码"));
-        lines.add("深度上限 " + invite.maxDepth + " / 数量上限 " + invite.maxCount + " / 剩余名额 " + invite.remaining);
-        String status = invite.revoked ? "已撤销" : invite.owner == null ? "未使用" : "已被绑定";
-        lines.add("状态：" + status + (invite.owner == null ? "" : "（" + invite.ownerName + "，" + invite.owner + "）"));
-        lines.add("创建者：" + (invite.creator == null ? "管理员/系统" : displayName(invite.creator))
-                + " / 父码：" + (invite.parent == null ? "无" : AuthCrypto.formatCode(invite.parent)));
-        lines.add("创建时间 " + formatTime(invite.createdAt) + " / 兑换时间 " + formatTime(invite.redeemedAt));
-        if (invite.owner != null) {
-            lines.add("持有者在线状态：" + onlineState(UUID.fromString(invite.owner)));
         }
         return lines;
     }
@@ -796,7 +937,6 @@ public final class AuthManager {
     private static String stageLabel(Stage stage) {
         return switch (stage) {
             case QUEUED -> "排队等待进入登录世界";
-            case MOVING -> "正在进入登录世界";
             case CHALLENGE -> "等待客户端认证应答";
             case INVITE -> "等待输入邀请码";
             case PASSWORD -> "等待输入密码";
@@ -818,10 +958,6 @@ public final class AuthManager {
             return 0;
         }
         Session session = session(player);
-        if (!loginWorld.isLoginWorld(player)) {
-            say(player, "请稍候，正在把你送入登录世界。");
-            return 0;
-        }
         if (session.stage == Stage.ISSUING_KEY) {
             say(player, "正在下发客户端密钥，请稍候。");
             return 0;
@@ -842,7 +978,7 @@ public final class AuthManager {
             AuthDialogs.openPassword(player, "密码错误，请重试。");
             return 0;
         }
-        session.failures = 0;
+        attemptTracker.reset(player.getUUID());
         completeAuth(player, session, "密码验证成功");
         return 1;
     }
@@ -864,10 +1000,6 @@ public final class AuthManager {
             say(player, "当前不能设置密码：请先完成邀请码验证或等待管理员放行。");
             return 0;
         }
-        if (!loginWorld.isLoginWorld(player)) {
-            say(player, "请稍候，正在把你送入登录世界。");
-            return 0;
-        }
         if (!checkRate(player, session)) {
             return 0;
         }
@@ -882,7 +1014,7 @@ public final class AuthManager {
             return 0;
         }
         store.setPassword(player.getUUID(), password);
-        session.failures = 0;
+        attemptTracker.reset(player.getUUID());
         completeAuth(player, session, "密码设置成功");
         return 1;
     }
@@ -899,10 +1031,6 @@ public final class AuthManager {
         }
         Session session = session(target);
         session.approvedBy = adminName;
-        if (!loginWorld.isLoginWorld(target)) {
-            session.pendingApproval = true;
-            return "已批准 " + name + "，待其进入登录世界后自动放行。";
-        }
         startApproved(target, session);
         return "已放行 " + name + "。";
     }
@@ -929,6 +1057,10 @@ public final class AuthManager {
 
     public InviteCode createRoot(int maxDepth, int maxCount) {
         return store.createRoot(maxDepth, maxCount);
+    }
+
+    public InviteCode createRoot(int maxDepth, int maxCount, String groupsCsv) {
+        return store.createRoot(maxDepth, maxCount, parseGroupsCsv(groupsCsv));
     }
 
     // ------------------------------------------------------------------
@@ -1015,8 +1147,9 @@ public final class AuthManager {
 
     private boolean checkRate(ServerPlayer player, Session session) {
         long now = System.currentTimeMillis();
-        if (now < session.lockedUntilMs) {
-            long seconds = (session.lockedUntilMs - now + 999) / 1000;
+        long locked = attemptTracker.lockedSeconds(player.getUUID());
+        if (locked > 0) {
+            long seconds = locked;
             say(player, "尝试过于频繁，请 " + seconds + " 秒后再试。");
             return false;
         }
@@ -1028,12 +1161,8 @@ public final class AuthManager {
         return true;
     }
 
-    private static void recordFailure(Session session) {
-        session.failures++;
-        if (session.failures >= MAX_FAILURES) {
-            session.failures = 0;
-            session.lockedUntilMs = System.currentTimeMillis() + LOCK_MS;
-        }
+    private void recordFailure(Session session) {
+        attemptTracker.recordFailure(session.uuid);
     }
 
     private static void say(ServerPlayer player, String message) {
@@ -1046,5 +1175,24 @@ public final class AuthManager {
             return null;
         }
         return ((ServerCommonPacketListenerImplAccessor) (Object) player.connection).smpauth$getConnection();
+    }
+    /** 登录阶段（QUERY_START）的密钥证明校验：失败计入档案锁定（与 /login 共用）。 */
+    public synchronized boolean verifyLoginProof(UUID uuid, byte[] nonce, String mac) {
+        if (uuid == null || nonce == null || mac == null) {
+            return false;
+        }
+        if (attemptTracker.isLocked(uuid)) {
+            return false;
+        }
+        PlayerRecord record = store.player(uuid);
+        if (record == null || record.clientKey == null) {
+            return false;
+        }
+        if (AuthCrypto.verifyProof(record.clientKey, nonce, uuid, mac)) {
+            attemptTracker.reset(uuid);
+            return true;
+        }
+        attemptTracker.recordFailure(uuid);
+        return false;
     }
 }
