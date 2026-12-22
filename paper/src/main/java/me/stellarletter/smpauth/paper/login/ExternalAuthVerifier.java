@@ -17,8 +17,8 @@ import java.util.UUID;
 /**
  * 向 MUA Union 与 Mojang 的会话服务查询登录阶段客户端刚完成的 joinServer。
  *
- * <p>只做 HTTP 查询与“返回的名字是否等于登录名”的校验；不保存任何外部 UUID 作为玩家身份。
- * 外部身份只在进服时用于认证，最终玩家身份仍由 Paper 离线模式按名字生成离线 UUID。</p>
+ * <p>只做 HTTP 查询与“返回的名字是否等于登录名”的校验。返回的外部账号 UUID 仅用于
+ * 外部身份绑定（{@code ExternalBinding}）；玩家身份仍由 Paper 离线模式按名字生成离线 UUID。</p>
  */
 public final class ExternalAuthVerifier {
 
@@ -47,26 +47,28 @@ public final class ExternalAuthVerifier {
         String encodedServerId = URLEncoder.encode(serverId, StandardCharsets.UTF_8);
 
         try {
-            if (hasJoined(muaBase + HAS_JOINED_PATH, encodedName, encodedServerId, username)) {
+            UUID muaId = hasJoined(muaBase + HAS_JOINED_PATH, encodedName, encodedServerId, username);
+            if (muaId != null) {
                 boolean whitelisted = false;
                 if (!whitelistSites.isEmpty()) {
                     try {
                         whitelisted = hasJoined(
                                 muaBase + "/only/" + whitelistSites + HAS_JOINED_PATH,
-                                encodedName, encodedServerId, username);
+                                encodedName, encodedServerId, username) != null;
                     } catch (Exception ignored) {
                         // 白名单查询失败时按“不在白名单”处理：照常外部认证，但不能免邀请码。
                     }
                 }
-                return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username);
+                return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username, muaId);
             }
         } catch (Exception ignored) {
             // Union 不可达或异常：继续尝试 Mojang，最后按外部认证失败回退 SMPAuth。
         }
 
         try {
-            if (hasJoined(mojangBase + MOJANG_HAS_JOINED_PATH, encodedName, encodedServerId, username)) {
-                return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username);
+            UUID mojangId = hasJoined(mojangBase + MOJANG_HAS_JOINED_PATH, encodedName, encodedServerId, username);
+            if (mojangId != null) {
+                return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username, mojangId);
             }
         } catch (Exception ignored) {
             // 视为外部认证失败。
@@ -74,36 +76,36 @@ public final class ExternalAuthVerifier {
         return ExternalAuthResult.failed(username);
     }
 
-    private boolean hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
+    /** {@code hasJoined} 确认后返回外部账号 UUID；未确认/无效返回 null。 */
+    private UUID hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
             throws Exception {
         URI uri = URI.create(baseUrl + "?username=" + encodedName + "&serverId=" + encodedServerId);
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() != 200) {
-            return false;
+            return null;
         }
         String body = response.body();
         if (body == null || body.isBlank()) {
-            return false;
+            return null;
         }
         JsonElement root = JsonParser.parseString(body);
         if (!root.isJsonObject()) {
-            return false;
+            return null;
         }
         JsonObject object = root.getAsJsonObject();
         JsonElement name = object.get("name");
         JsonElement id = object.get("id");
         if (name == null || !name.isJsonPrimitive() || id == null || !id.isJsonPrimitive()) {
-            return false;
+            return null;
         }
         if (!name.getAsString().equalsIgnoreCase(username)) {
-            return false;
+            return null;
         }
         try {
-            UUID.fromString(id.getAsString());
+            return UUID.fromString(id.getAsString());
         } catch (IllegalArgumentException e) {
-            return false;
+            return null;
         }
-        return true;
     }
 }

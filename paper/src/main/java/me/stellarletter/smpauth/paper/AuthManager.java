@@ -5,6 +5,7 @@ import me.stellarletter.smpauth.auth.VerifiedAccountCheck;
 import me.stellarletter.smpauth.crypto.AuthCrypto;
 import me.stellarletter.smpauth.data.AuthException;
 import me.stellarletter.smpauth.data.AuthStore;
+import me.stellarletter.smpauth.data.ExternalBinding;
 import me.stellarletter.smpauth.data.InviteCode;
 import me.stellarletter.smpauth.data.PlayerRecord;
 import me.stellarletter.smpauth.paper.login.ExternalAuthProvider;
@@ -95,6 +96,9 @@ public final class AuthManager {
         boolean externalVerified;
         boolean externalWhitelisted;
         ExternalAuthProvider externalProvider;
+        UUID externalUuid;
+        /** 本次外部认证成功后是否允许绑定到当前档案（不会与已绑定到其他档案的外部账号冲突）。 */
+        boolean externalBindable;
 
         Session(UUID uuid) {
             this.uuid = uuid;
@@ -177,19 +181,60 @@ public final class AuthManager {
             session.externalVerified = external.verified();
             session.externalWhitelisted = external.whitelisted();
             session.externalProvider = external.provider();
+            session.externalUuid = external.externalUuid();
         }
         PlayerRecord record = store.player(uuid);
         if (session.externalVerified) {
-            // 外部认证成功：MUA 白名单皮肤站的新号免邀请码；其余外部来源（非白名单 Union、
-            // Mojang 正版）的新号仍需邀请码。已有档案直接以外部认证完成认证。
-            if (record != null || session.externalWhitelisted) {
+            ExternalBinding binding = session.externalProvider == null || session.externalUuid == null
+                    ? null
+                    : store.externalBinding(session.externalProvider.name(), session.externalUuid.toString());
+            boolean boundToThis = binding != null && uuid.toString().equalsIgnoreCase(binding.localUuid);
+            if (boundToThis) {
+                // 该外部账号此前已绑定到这个档案：直接用外部认证完成，不弹密码/不下发密钥。
                 completeAuth(player, session, "外部认证成功（" + externalLabel(session) + "）");
                 return;
             }
-            session.stage = Stage.INVITE;
-            session.stageMs = System.currentTimeMillis();
-            PaperDialogs.openInvite(player, "外部认证已通过，请输入邀请码完成进服。");
-            return;
+            if (binding != null) {
+                // 外部账号已经绑定了其他本地档案，不能用来认证当前名字。
+                SMPAuthPlugin.LOGGER.warn("{} 的 {} 账号 {} 已绑定到其他档案 {}，忽略本次外部认证",
+                        player.getName(), session.externalProvider.label(), session.externalUuid, binding.localUuid);
+                if (record == null || !record.hasCredential()) {
+                    session.stage = Stage.WAITING_ADMIN;
+                    session.stageMs = System.currentTimeMillis();
+                    say(player, "此 " + session.externalProvider.label() + " 账号已绑定到其他玩家档案，不能用于当前账号；"
+                            + "如确需处理请联系管理员。");
+                    return;
+                }
+                say(player, "此 " + session.externalProvider.label() + " 账号已绑定到其他玩家档案，不能用于当前账号；"
+                        + "请使用原密码/客户端密钥登录，或联系管理员。");
+                // 继续走基础认证。
+            } else {
+                session.externalBindable = true;
+                if (record == null) {
+                    if (session.externalWhitelisted) {
+                        // 只有白名单 Union 皮肤站的新名字可以免邀请码认领；completeAuth 内完成绑定。
+                        completeAuth(player, session, "外部认证成功（" + externalLabel(session) + "）");
+                        return;
+                    }
+                    session.stage = Stage.INVITE;
+                    session.stageMs = System.currentTimeMillis();
+                    PaperDialogs.openInvite(player, "外部认证已通过，请输入邀请码完成进服。");
+                    return;
+                }
+                if (record.hasCredential()) {
+                    // 已有档案的名字：新的外部账号必须先证明是原主人（原密码/客户端密钥或管理员放行），成功后绑定。
+                    say(player, "该名字的档案已存在，此 " + session.externalProvider.label()
+                            + " 账号尚未绑定；请先用原密码/客户端密钥验证以完成绑定，或由管理员 /auth 放行。");
+                    // 落到 PLAY 阶段 challenge / 基础认证。
+                } else {
+                    session.stage = Stage.WAITING_ADMIN;
+                    session.stageMs = System.currentTimeMillis();
+                    say(player, "该名字的档案已存在，此 " + session.externalProvider.label()
+                            + " 账号尚未绑定，且档案没有可用的原密码/客户端密钥；请联系管理员执行 /auth "
+                            + player.getName() + " 放行并完成绑定。");
+                    return;
+                }
+            }
         }
         if (session.externalAttempted && (record == null || !record.hasCredential())) {
             // 外部认证失败后的第一次回退：没有可用的 SMPAuth 密码/客户端密钥时不能用邀请码，
@@ -211,6 +256,16 @@ public final class AuthManager {
             return "外部登录";
         }
         return session.externalProvider.label() + (session.externalWhitelisted ? "，白名单皮肤站" : "");
+    }
+
+    private static String providerLabel(String provider) {
+        if ("MUA".equalsIgnoreCase(provider)) {
+            return "MUA 联合认证";
+        }
+        if ("MOJANG".equalsIgnoreCase(provider)) {
+            return "Mojang 正版";
+        }
+        return provider;
     }
 
     public void onQuit(Player player) {
@@ -434,6 +489,12 @@ public final class AuthManager {
             PaperDialogs.openPassword(player, null);
             return;
         }
+        if (record != null && store.hasExternalBinding(player.getUniqueId())) {
+            session.stage = Stage.WAITING_ADMIN;
+            say(player, "此账号仅绑定了外部认证（MUA/正版），请使用外置登录/正版账号启动，或让管理员执行 /auth "
+                    + player.getName() + " 放行。");
+            return;
+        }
         session.stage = Stage.INVITE;
         PaperDialogs.openInvite(player, record != null && record.inviteCode != null
                 ? "请重新输入之前绑定到本账号的邀请码，以完成上次未完成的认证。"
@@ -459,11 +520,36 @@ public final class AuthManager {
         record.lastAuthAt = now;
         record.name = player.getName();
         store.save();
+        bindExternalIfPending(player, session);
 
         LOGGER.info("{} 通过认证（premium={}，{}）", record.name, record.premium, reason);
         say(player, reason + "，认证成功。");
         if (!isAllowedArea(player)) {
             ensureAllowedHome(player);
+        }
+    }
+
+    /**
+     * 本次登录带外部认证且该外部账号尚未绑定到其他档案时，在认证成功后把
+     * （provider, 外部 UUID）绑定到当前本地档案。绑定失败不影响已完成的认证。
+     */
+    private void bindExternalIfPending(Player player, Session session) {
+        if (!session.externalVerified || !session.externalBindable
+                || session.externalProvider == null || session.externalUuid == null) {
+            return;
+        }
+        String provider = session.externalProvider.name();
+        if (store.externalBinding(provider, session.externalUuid.toString()) != null) {
+            return;
+        }
+        try {
+            store.bindExternal(player.getUniqueId(), provider, session.externalUuid.toString());
+            LOGGER.info("{} 已绑定外部账号 {}:{}", player.getName(), provider, session.externalUuid);
+            say(player, "已绑定 " + session.externalProvider.label() + " 账号，之后可直接用外部认证登录。");
+        } catch (AuthException e) {
+            LOGGER.warn("{} 绑定外部账号 {}:{} 失败：{}", player.getName(), provider,
+                    session.externalUuid, e.getMessage());
+            say(player, "外部账号绑定失败：" + e.getMessage());
         }
     }
 
@@ -589,7 +675,7 @@ public final class AuthManager {
         if (!checkRate(player, session)) {
             return 0;
         }
-        if (existing != null && existing.hasCredential()) {
+        if (existing != null && (existing.hasCredential() || store.hasExternalBinding(player.getUniqueId()))) {
             say(player, "你的账号已绑定，无需再使用邀请码。");
             return 0;
         }
@@ -653,10 +739,10 @@ public final class AuthManager {
                 throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
             }
             PlayerRecord record = records.get(0);
-            if (!record.hasCredential()) {
+            ownerUuid = UUID.fromString(record.uuid);
+            if (!record.hasCredential() && !store.hasExternalBinding(ownerUuid)) {
                 throw new AuthException("玩家 " + record.name + " 尚未完成认证，不能创建邀请码");
             }
-            ownerUuid = UUID.fromString(record.uuid);
             ownerName = record.name;
         }
         try {
@@ -711,10 +797,10 @@ public final class AuthManager {
                 throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
             }
             PlayerRecord record = records.get(0);
-            if (!record.hasCredential()) {
+            ownerUuid = UUID.fromString(record.uuid);
+            if (!record.hasCredential() && !store.hasExternalBinding(ownerUuid)) {
                 throw new AuthException("玩家 " + record.name + " 尚未完成认证，不能创建邀请码");
             }
-            ownerUuid = UUID.fromString(record.uuid);
             ownerName = record.name;
         }
         try {
@@ -907,6 +993,7 @@ public final class AuthManager {
             }
             lines.add("玩家 " + record.name + "（UUID " + record.uuid + "）");
             lines.add("在线状态：" + onlineState(UUID.fromString(record.uuid)));
+            List<ExternalBinding> bindings = store.externalBindings(UUID.fromString(record.uuid));
             StringBuilder credentials = new StringBuilder();
             if (record.clientKey != null) {
                 credentials.append("客户端密钥=有");
@@ -918,9 +1005,17 @@ public final class AuthManager {
                 credentials.append("密码=有");
             }
             if (credentials.length() == 0) {
-                credentials.append("无凭据（尚未完成认证）");
+                credentials.append(bindings.isEmpty() ? "无凭据（尚未完成认证）" : "无离线凭据（已绑定外部认证）");
             }
             lines.add("凭据：" + credentials);
+            if (bindings.isEmpty()) {
+                lines.add("外部认证绑定：无");
+            } else {
+                for (ExternalBinding binding : bindings) {
+                    lines.add("外部认证绑定：" + providerLabel(binding.provider) + " 账号 " + binding.externalUuid
+                            + "（绑定时间 " + formatTime(binding.boundAt) + "）");
+                }
+            }
             String premium = record.premium == null
                     ? "未记录（尚未完成首次认证）"
                     : String.valueOf(record.premium) + (settings.premiumCheck() ? "" : "（正版判定已关闭）");

@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.1.0.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.0.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -16,7 +16,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 ## 认证方式与进服规则
 
-服务端的 `online-mode=false`，所有玩家的身份始终是**按名字派生的离线 UUID**（`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`）。MUA/Union UUID、Mojang UUID 只用于外部认证与审计，从不替换玩家 UUID；切换认证方式不会更换档案。
+服务端的 `online-mode=false`，所有玩家的身份始终是**按名字派生的离线 UUID**（`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`）。MUA/Union UUID、Mojang UUID 只用于外部认证与身份绑定，从不替换玩家 UUID；切换认证方式不会更换档案。
 
 ### 外部认证（登录阶段，PacketEvents）
 
@@ -28,8 +28,8 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
    - 先查 Union 全量 `.../api/union/yggdrasil/sessionserver/session/minecraft/hasJoined`；
    - 命中后再查白名单 `.../only/<mua-whitelist-sites>/sessionserver/session/minecraft/hasJoined`；
    - Union 未命中再查 Mojang `https://sessionserver.mojang.com/session/minecraft/hasJoined`。
-   - 返回的 `name` 必须与登录名一致（忽略大小写）。
-4. 认证结果存入本次连接；无论成功还是服务端验证失败，都会继续完成登录并回退到 SMPAuth 基础认证（不会在登录阶段直接踢出）。
+   - 返回的 `name` 必须与登录名一致（忽略大小写）；返回的 `id`（外部账号 UUID）随结果保存，仅用于外部身份绑定。
+4. 认证结果存入本次连接；无论成功还是服务端验证失败，都会继续完成登录，再按进服规则决定直接认证、绑定、邀请码或回退到 SMPAuth 基础认证（不会在登录阶段直接踢出）。
 5. 加密策略：
    - **ZstdNet 压缩连接**（ZstdNet Bukkit 插件给该连接打了 `zstdnet-compressed=1` 传输标记）：不发送启用加密的 `ApplyOptions`，保持明文，ZstdNet 继续压缩；
    - **其他连接**（纯原版/直连、Raw 透传）：启用原版 26.4 AES/CFB8 加密；
@@ -39,19 +39,30 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 ### 进服资格（JOIN 时由 SMPAuth 决定）
 
-| 外部认证结果 | 档案状态 | 处理 |
+| 外部认证结果 | 档案/绑定状态 | 处理 |
 |---|---|---|
-| MUA 通过，且白名单皮肤站 | 无档案 | 直接建档并认证，**免邀请码** |
-| MUA 通过，非白名单皮肤站 | 无档案 | 需要邀请码；兑换成功后直接认证，不再要求设置密码/客户端密钥 |
-| Mojang 正版通过 | 无档案 | **仍需邀请码**；兑换成功后直接认证，不要求密码/密钥 |
-| 外部认证通过（任意来源） | 已有档案 | 直接认证（外部认证代替密码/客户端密钥），不再弹密码/下发密钥 |
-| 外部认证失败 | 有密码或客户端密钥 | 回退到原基础认证：客户端密钥 / 密码 |
+| MUA 通过，且白名单皮肤站 | 无档案（新名字） | 直接建档并绑定该外部账号，**免邀请码** |
+| MUA 通过，非白名单皮肤站 | 无档案（新名字） | 需要邀请码；兑换成功后建档并绑定，直接认证，不再要求设置密码/客户端密钥 |
+| Mojang 正版通过 | 无档案（新名字） | **仍需邀请码**；兑换成功后建档并绑定，直接认证 |
+| 外部认证通过 | 该外部账号**已绑定**到当前档案 | 直接认证（外部认证代替密码/客户端密钥），不再弹密码/下发密钥；原离线密码/客户端密钥保留作备用 |
+| 外部认证通过 | 同名档案存在，但该外部账号**未绑定** | 不直接认证：先用该档案的原密码/客户端密钥验证（或管理员 `/auth` 放行），成功后绑定该外部账号 |
+| 外部认证通过 | 同名档案存在且没有离线密码/客户端密钥 | 停在等待管理员，只能管理员 `/auth <玩家>` 放行并完成绑定 |
+| 外部认证通过 | 该外部账号已绑定到**其他**档案 | 不能用于当前名字；有原凭据则回退基础认证，否则等待管理员 |
+| 外部认证失败 | 有密码或客户端密钥 | 回退到原基础认证（客户端密钥 / 密码），不改绑定 |
 | 外部认证失败 | 无 SMPAuth 凭据（含新建档案） | 不能使用邀请码；停在等待管理员，只能管理员 `/auth <玩家>` 放行；放行后设置密码/下发密钥，后续可作回退凭据 |
-| 未尝试外部认证（离线启动） | 任意 | 按原流程：新号邀请码 → 密码/密钥；已有凭据者密钥/密码 |
+| 未尝试外部认证（离线启动） | 任意 | 按原流程：新号邀请码 → 密码/密钥；已有凭据者密钥/密码；仅有外部绑定且无离线凭据者等待管理员 |
 
-- 白名单只影响**新号是否免邀请码**；已建档玩家后续用外部认证成功时直接进入，不再检查白名单。
-- 官方正版账号不是白名单皮肤站，故不享受免邀请码。
+- 白名单只影响**新名字是否免邀请认领**；已绑定玩家后续用外部认证成功时直接进入，不再检查白名单。已有档案的名字不能用白名单 MUA 直接认领。
+- 官方正版账号不是白名单皮肤站，新名字同样需要邀请码，故不享受免邀请码。
 - 外部认证失败后的“首次回退只能管理员 /auth 放行”是强制的，邀请码命令在此时会被拒绝。
+
+### 外部身份绑定
+
+- 登录阶段拿到的外部账号 UUID 与 provider（`MUA` / `MOJANG`）在认证成功后写入 `data.json` 的 `externalBindings`：`provider:externalUuid` → 本地离线 UUID。
+- 一个外部账号只能绑定一个本地档案；一个本地档案可以绑定多个外部账号（例如 MUA + Mojang）。
+- 只有**新名字**（无档案）才能被白名单 MUA 免邀请认领；已有名字必须先用原密码/客户端密钥或管理员放行证明归属，之后才绑定。
+- 绑定成功后外部认证代替密码/客户端密钥；原来的密码/客户端密钥**不删除**，玩家离线启动或外部校验失败时仍可使用 `/login` 或客户端密钥作为备用。
+- 绑定按外部 UUID 记录，但本地身份仍是“当前用户名 → 离线 UUID”。因此外部角色**改名**后会得到另一个离线 UUID，旧绑定不会自动迁移；请使用原用户名，或由管理员处理档案迁移。
 
 ### 基础认证（原有 SMPAuth）
 
@@ -109,10 +120,10 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 | `/login <密码>` | 未认证玩家 | 密码登录（未认证玩家白名单命令） |
 | `/set <密码>` | 已认证玩家 / 待设置密码玩家 | 设置/修改密码 |
 | `/hub` | 已认证玩家 | 传送到 `hub-world` 出生点 |
-| `/auth [玩家]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时，这是首次回退的唯一途径 |
+| `/auth [玩家]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时是首次回退的唯一途径；外部认证通过但未绑定且无原凭据时，放行后一并绑定该外部账号 |
 | `/auth root <深度> <数量> [<世界组,...>]` | 控制台/RCON | 创建根邀请码 |
 | `/auth multiple ...` | 控制台/RCON | 创建可复用根码 |
-| `/auth info <玩家>` / `/auth code <码>` | 已认证 OP / 控制台 / RCON | 查询档案/邀请码 |
+| `/auth info <玩家>` / `/auth code <码>` | 已认证 OP / 控制台 / RCON | 查询档案（含外部认证绑定）/邀请码 |
 | `/auth quota <玩家> <最大深度> <最大数量>` | 已认证 OP / 控制台 / RCON（新个人根码仅控制台） | 提升邀请额度 |
 | `/auth holdup <码> <世界组,...>` / `/auth area <玩家> <世界组,...|all>` | 已认证 OP / 控制台 / RCON | 调整世界组范围 |
 
@@ -122,12 +133,12 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 
 | 文件 | 位置 | 内容 |
 |---|---|---|
-| 服务端认证数据 | `plugins/SMPAuth/data.json` | 玩家档案与邀请码表（与旧 version 3 兼容） |
+| 服务端认证数据 | `plugins/SMPAuth/data.json` | 玩家档案、邀请码表与外部认证绑定（version 4；旧 version 3 自动升级） |
 | 服务端设置 | `plugins/SMPAuth/settings.properties` | 上述配置 |
 | 客户端密钥缓存 | 客户端 `config/smpauth/client-keys.json` | `服务器地址|服务端玩家UUID` → Base64 密钥（服务端玩家 UUID 始终是离线 UUID） |
 
 - `data.json` 的 `clientKey` 是明文（挑战-响应需要）；请按密钥保护。
-- 外部认证不会写入外部 UUID，也不会因切换认证方式改变档案 UUID。
+- 外部认证绑定会把外部账号 UUID（`externalBindings`）写入 `data.json`；不保存 access token，也不会因切换认证方式改变档案 UUID。
 
 ## 构建
 
@@ -136,7 +147,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.1.0.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.0.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 
@@ -149,5 +160,5 @@ cd D:\COSMOS\SMP\plugins\SMPAuth
 
 - 正版/MUA 客户端若以离线启动，则 LoginStart 的 UUID 是离线 UUID，会走 SMPAuth 基础认证，不会使用外部认证；这是有意设计的，外部认证需要启动器外置/正版登录。
 - 客户端本地 `joinServer` 失败会在客户端侧断开，服务端无法回退；服务端 `hasJoined` 失败会回退到 SMPAuth。
-- 外部认证不使用加密的连接（仅 ZstdNet 压缩连接）与当前离线服一样是明文传输；身份由外部认证保证，传输机密性不由本插件提供。
-- 外部认证结果只对本次登录连接有效（绑定 Netty channel，2 分钟过期），不会成为可复用的令牌。
+- 外部认证不依赖 ZstdNet 或 Fabric 客户端模组：普通非压缩连接会启用原版 26.4 AES/CFB8 加密；只有 ZstdNet 压缩连接为保留明文压缩而跳过加密（传输机密性由外部认证/网络层保证，不由本插件提供）。
+- 外部认证结果（含外部 UUID）只对本次登录连接有效（绑定 Netty channel，2 分钟过期），不会成为可复用的令牌。

@@ -3,8 +3,9 @@ package me.stellarletter.smpauth.data;
 /**
  * 一名玩家的认证档案。以 UUID 为主键，字段全部可被 Gson 序列化。
  *
- * <p>不变量：账号能长期进入，必须拥有 clientKey（客户端密钥）或 password（密码）之一。
- * 刚通过邀请码/管理员放行、但尚未拿到任何凭据的临时档案允许存在。</p>
+ * <p>不变量：账号能长期进入，必须拥有 clientKey（客户端密钥）、password（密码）之一，
+ * 或在 AuthStore 中绑定了外部认证身份（MUA / Mojang）。刚通过邀请码/管理员放行、但尚未拿到
+ * 任何凭据的临时档案允许存在。</p>
  */
 public final class PlayerRecord {
 
