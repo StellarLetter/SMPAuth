@@ -1,0 +1,35 @@
+name: SMPAuth
+version: '${version}'
+main: me.stellarletter.smpauth.paper.SMPAuthPlugin
+api-version: '26.4'
+description: Invite-code authentication with client key challenge, password fallback, in-place freeze and world-group scoping.
+authors: [cosmos]
+commands:
+  invite:
+    description: Redeem an invite code or manage your invite codes
+    usage: /invite <code> | /invite create [<depth> <count> [<groups>]] | /invite multiple [<depth> <count> <uses> [<groups>]] | /invite list | /invite revoke <code>
+  invite-as:
+    description: Console/RCON only - create an invite code as another player
+    usage: /invite-as <player> [<depth> <count> [<groups>]]
+    permission: smpauth.admin
+  invite-multiple-as:
+    description: Console/RCON only - create a reusable invite code as another player
+    usage: /invite-multiple-as <player> [<depth> <count> <uses> [<groups>]]
+    permission: smpauth.admin
+  login:
+    description: Log in with your password
+    usage: /login <password>
+  set:
+    description: Set or update your password
+    usage: /set <password>
+  hub:
+    description: Teleport to the hub world spawn
+    usage: /hub
+  auth:
+    description: Admin approval and invite code management
+    usage: /auth [player] | /auth root <depth> <count> [<groups>] | /auth multiple <depth> <count> <uses> [<groups>] | /auth holdup <code> <groups> | /auth area <player> <groups> | /auth info <player> | /auth code <code> | /auth quota <player> <depth> <count>
+    permission: smpauth.admin
+permissions:
+  smpauth.admin:
+    description: Allows SMPAuth admin commands (/auth, /invite-as, /invite-multiple-as)
+    default: op

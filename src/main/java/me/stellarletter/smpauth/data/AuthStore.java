@@ -1,9 +1,10 @@
 package me.stellarletter.smpauth.data;
 
-import me.stellarletter.smpauth.SMPAuth;
 import me.stellarletter.smpauth.crypto.AuthCrypto;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -40,6 +41,8 @@ import java.util.regex.Pattern;
  * </ul>
  */
 public final class AuthStore {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
 
     public static final int MAX_DEPTH = 32;
     public static final int MAX_COUNT = 1000;
@@ -104,9 +107,9 @@ public final class AuthStore {
                     Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING);
                 }
             } catch (IOException moveError) {
-                SMPAuth.LOGGER.error("无法备份损坏的认证数据文件 {}", file, moveError);
+                LOGGER.error("无法备份损坏的认证数据文件 {}", file, moveError);
             }
-            SMPAuth.LOGGER.error("认证数据文件 {} 读取失败，已留档为 {} 并以空数据启动：{}",
+            LOGGER.error("认证数据文件 {} 读取失败，已留档为 {} 并以空数据启动：{}",
                     file, backup, e.toString());
             data = emptyData();
             save();
@@ -139,7 +142,7 @@ public final class AuthStore {
             int used = countDescendants(invite.code, childrenByParent);
             invite.remaining = Math.max(0, invite.maxCount - used);
         }
-        SMPAuth.LOGGER.info("SMPAuth 数据已升级：{} 张邀请码的剩余名额已按整棵子树重算", target.invites.size());
+        LOGGER.info("SMPAuth 数据已升级：{} 张邀请码的剩余名额已按整棵子树重算", target.invites.size());
     }
 
     private static int countDescendants(String code, Map<String, List<String>> childrenByParent) {
@@ -181,7 +184,7 @@ public final class AuthStore {
                 // Windows 等无 POSIX 权限的环境：跳过
             }
         } catch (IOException e) {
-            SMPAuth.LOGGER.error("保存认证数据文件 {} 失败", file, e);
+            LOGGER.error("保存认证数据文件 {} 失败", file, e);
         }
     }
 
