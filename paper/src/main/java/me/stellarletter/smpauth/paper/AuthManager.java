@@ -81,6 +81,8 @@ public final class AuthManager {
         boolean clientPresent;
         /** 当前这次密钥下发来自管理员放行（用于超时后的降级判断）。 */
         boolean approvedMode;
+        /** 密码已验证成功；密钥回执超时就按密码完成认证（用于密码登录后补发密钥）。 */
+        boolean passwordVerified;
         String approvedBy;
         long lastAttemptMs;
         boolean frozen;
@@ -329,7 +331,8 @@ public final class AuthManager {
         PlayerRecord record = store.playerOrCreate(player.getUniqueId(), player.getName());
         record.clientKey = Base64.getEncoder().encodeToString(key);
         store.save();
-        completeAuth(player, session, "客户端密钥已保存");
+        completeAuth(player, session, session.passwordVerified
+                ? "密码验证成功，客户端密钥已保存" : "客户端密钥已保存");
     }
 
     private void keyAckTimedOut(Player player, Session session) {
@@ -338,6 +341,11 @@ public final class AuthManager {
         boolean wasAdmin = session.approvedMode;
         session.approvedMode = false;
         PlayerRecord record = store.player(player.getUniqueId());
+        if (session.passwordVerified) {
+            session.passwordVerified = false;
+            completeAuth(player, session, "密码验证成功");
+            return;
+        }
         if (wasAdmin && record != null && record.password != null) {
             completeAuth(player, session, "管理员已放行");
             return;
@@ -992,7 +1000,13 @@ public final class AuthManager {
             return 0;
         }
         attemptTracker.reset(player.getUniqueId());
-        completeAuth(player, session, "密码验证成功");
+        session.passwordVerified = true;
+        if (session.clientPresent && player.getListeningPluginChannels().contains(PaperProtocol.CHANNEL_KEY)) {
+            startKeyIssue(player, session, null, false);
+            say(player, "密码验证成功，正在下发客户端密钥…");
+        } else {
+            completeAuth(player, session, "密码验证成功");
+        }
         return 1;
     }
 

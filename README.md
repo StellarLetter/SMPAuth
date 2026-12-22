@@ -6,7 +6,7 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 
 - 平台：Minecraft 26.4、Java 25
   - **Fabric 模组**：Fabric Loader 0.20.1、Fabric API 0.169.4+26.4，产物 `SMPAuth-1.6.0.jar`
-  - **Paper 插件**：Paper 26.4（API 26.4，`api-version: '26.4'`），产物 `SMPAuth-Paper-2.0.1.jar`（插件名 SMPAuth）
+  - **Paper 插件**：Paper 26.4（API 26.4，`api-version: '26.4'`），产物 `SMPAuth-Paper-2.0.2.jar`（插件名 SMPAuth）
 - 依赖：
   - Fabric 服务端必须安装 `mc-worlds`（Worlds）2.3.8+26.4（提供邀请码世界组授权范围）；
   - Paper 服务端不依赖 Worlds：多世界由 Multiverse-Core 等插件管理，SMPAuth 自己读取 `settings.properties` 的 `world-groups`（组名 → 世界列表）作为世界组范围；Paper 侧不需要任何额外插件依赖；
@@ -23,7 +23,7 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 | **邀请码权限范围（世界组）** | 每张码可带世界组范围（不带 = 全部）：`/invite create … <世界组,...>`、`/auth root … <世界组,...>`、`/invite multiple … <世界组,...>`，或 `/auth holdup <邀请码> <世界组,...>` 修改已有码（`all` = 全部）。兑换后该玩家只能待在这些世界组：原位置不在范围内则认证后送到范围内第一个组的出生点；之后每个 tick 检查，进入范围外的世界组（传送、传送门、指令等任何方式）会被立刻送回 |
 | 最大深度/最大数量，任意为 0 即不可继续邀请 | 码的 `maxDepth` 是“还能往下传几层”，`maxCount` 是“持有者最多能直接创建多少张子码”；任一为 0 时持有者不能再创建子码。子码深度 ≤ 父码深度−1，子码数量 ≤ 父码数量 |
 | 进服先输入邀请码，绑定该 ID | 新玩家进服后就地拦截（留在原位置）并通过对话框或 `/invite <码>` 输入邀请码；验证通过即与 UUID 永久绑定 |
-| 首次连接生成随机密钥缓存在客户端 | 客户端在线时，认证成功/管理员放行后服务端生成 32 字节随机密钥（256 bit），通过自定义载荷下发；客户端存到 `config/smpauth/client-keys.json` 并回执，回执后才算生效（Fabric 与 Paper 服务端共用同一份客户端缓存格式） |
+| 首次连接生成随机密钥缓存在客户端 | 客户端在线时，邀请码通过或管理员放行后服务端生成 32 字节随机密钥（256 bit），通过自定义载荷下发；Paper 的密码登录成功后也会补发。客户端存到 `config/smpauth/client-keys.json` 并回执，回执后才算生效（Fabric 与 Paper 服务端共用同一份客户端缓存格式） |
 | 正版玩家额外记录为正版（仅第一次） | 首次成功认证时把 `premium` 写入档案，之后不再修改。判定：后端在线模式直接为 true；后端被 ZstdNet/代理切成离线时，玩家 UUID 不等于按名字算出的离线 UUID（即来自认证层的真实 UUID）也算 true |
 | 首次登录没装客户端则要求设置密码，后续先输入密码 | 未检测到客户端时，邀请码/管理员放行通过后弹出“设置密码”对话框；以后进服弹出密码对话框或用 `/login <密码>`。密码为 PBKDF2-HMAC-SHA256（210,000 次迭代、随机 16 字节盐） |
 | 管理员 `/auth [玩家]` 放行，有客户端则自动拿到密钥缓存 | 已认证的 OP 或服务器控制台/RCON 可用 `/auth <玩家>`（`/auth` 对自己已无引导作用）；在线且装了本 mod 客户端时自动下发新密钥并等待客户端回执；无客户端时要求设置密码（已有密码则直接放行）。**未认证玩家（包括 OP）不能使用任何 `/auth` 命令** |
@@ -40,9 +40,9 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 2. 想让玩家自动免邀请码登录，把 `SMPAuth-<版本>.jar` 也放进玩家的 `mods/`（推荐；Fabric 客户端 1.6.0 同时支持 Fabric 与 Paper 服务端）。不装的玩家仍可通过邀请码/密码进服。
 3. 启动服务器。首次启动会在 `config/smpauth/data.json` 创建数据文件。
 
-### Paper 服务端（`SMPAuth-Paper-2.0.1.jar`）
+### Paper 服务端（`SMPAuth-Paper-2.0.2.jar`）
 
-1. 运行 Paper 26.4（Java 25）。把 `SMPAuth-Paper-2.0.1.jar` 放进服务端 `plugins/`。不需要 Worlds；如需多世界，请自行安装 Multiverse-Core 等世界管理插件。
+1. 运行 Paper 26.4（Java 25）。把 `SMPAuth-Paper-2.0.2.jar` 放进服务端 `plugins/`。不需要 Worlds；如需多世界，请自行安装 Multiverse-Core 等世界管理插件。
 2. 启动一次服务器生成 `plugins/SMPAuth/settings.properties`，按需配置：
    - `premium-check=true/false`（与 Fabric 语义相同，默认 true；纯离线服务器设为 false）；
    - `hub-world=world`（`/hub` 目标世界的 **Bukkit 世界名**，默认 `world`）；
@@ -130,7 +130,8 @@ Paper 没有 Fabric 的登录期自定义查询，因此挑战推迟到玩家进
 2. 客户端模组 1.6.0 收到后用同一套 HMAC 计算证明，经 `smpauth:proof` 回传 mac（空串 = 客户端没有该服缓存密钥）；没有安装模组的客户端不应答、也不声明该通道。
 3. 服务端常量时间比较；通过则立即解除冻结并完成认证（留在原位置）。进服约 3 秒内没有收到有效证明（或客户端一直未声明通道）按无客户端处理：弹 Dialog（密码/邀请码），或等待管理员放行。
 4. 新密钥同样通过 `smpauth:key` 下发、客户端回 `smpauth:key_ack` 后才写档案并放行（超时 10 秒则改为要求设置密码）。邀请码验证通过后，只有本次连接里客户端应答过 challenge 才走密钥下发，否则要求设置密码。
-5. 客户端只对当前连接服务器地址 + 服务端下发 UUID 匹配的缓存密钥应答；换服务器/换地址不会泄露证明，见下方缓存说明。
+5. 已设置密码的账号：密码验证成功后，若本次连接检测到客户端（应答过 challenge 且声明了 `smpauth:key`），服务端先下发新密钥，客户端回执后写档案；回执超时则仍以密码完成本次认证。客户端保存密钥后，下次登录即可自动认证。
+6. 客户端只对当前连接服务器地址 + 服务端下发 UUID 匹配的缓存密钥应答；换服务器/换地址不会泄露证明，见下方缓存说明。
 
 > 客户端密钥缓存按 `服务器地址|服务端侧玩家UUID` 存储。这条 UUID 由服务端在挑战里下发，
 > **不是**客户端启动器里的本地 UUID —— 离线模式服务器上两者通常不同。
@@ -300,7 +301,7 @@ $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
 .\gradlew.bat build               # Fabric 产物 build/libs/SMPAuth-1.6.0.jar
 .\gradlew.bat test                # Fabric 单元测试（邀请码树/密码/哈希/持久化/协议字节）
-.\gradlew.bat -p paper build      # Paper 产物 paper/build/libs/SMPAuth-Paper-2.0.1.jar
+.\gradlew.bat -p paper build      # Paper 产物 paper/build/libs/SMPAuth-Paper-2.0.2.jar
 .\gradlew.bat deployToTestServer  # Fabric jar 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
 
