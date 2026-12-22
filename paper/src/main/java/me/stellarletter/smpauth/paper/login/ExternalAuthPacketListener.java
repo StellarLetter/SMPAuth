@@ -164,12 +164,7 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
             agreement = SessionKeyExchange.agree(login.handshake, clientKey, login.username);
             int reported = user.getClientVersion().getProtocolVersion();
             int serverVersion = event.getServerVersion().getProtocolVersion();
-            protocolVersion = -1;
-            if (agreement.verifySignature(signature, reported)) {
-                protocolVersion = reported;
-            } else if (serverVersion != reported && agreement.verifySignature(signature, serverVersion)) {
-                protocolVersion = serverVersion;
-            }
+            protocolVersion = findProtocolVersion(agreement, signature, reported, serverVersion);
             if (protocolVersion < 0) {
                 SMPAuthPlugin.LOGGER.warn("{} 的 26.4 登录密钥签名不匹配", login.username);
                 fail(user, channel, "signature mismatch");
@@ -305,6 +300,30 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
             }
         }
         return null;
+    }
+
+    private static int findProtocolVersion(SessionKeyExchange.Agreement agreement, byte[] signature,
+                                           int reported, int serverVersion) throws GeneralSecurityException {
+        if (reported >= 0 && agreement.verifySignature(signature, reported)) {
+            return reported;
+        }
+        if (serverVersion >= 0 && serverVersion != reported && agreement.verifySignature(signature, serverVersion)) {
+            return serverVersion;
+        }
+        // 个别代理/跨版本场景下客户端的 protocolVersion 与 PacketEvents 的枚举有偏差，按邻近版本探测。
+        for (int distance = 1; distance <= 64; distance++) {
+            if (reported >= 0) {
+                int newer = reported + distance;
+                if (agreement.verifySignature(signature, newer)) {
+                    return newer;
+                }
+                int older = reported - distance;
+                if (older >= 0 && agreement.verifySignature(signature, older)) {
+                    return older;
+                }
+            }
+        }
+        return -1;
     }
 
     private void fail(User user, Object channel, String reason) {
