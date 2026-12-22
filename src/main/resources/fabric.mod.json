@@ -2,26 +2,19 @@
   "schemaVersion": 1,
   "id": "smpauth",
   "version": "${version}",
-  "name": "SMPAuth",
-  "description": "服务器安全认证：邀请码树 + 邀请者额度、客户端密钥缓存与挑战应答、密码兜底、管理员 /auth 放行；未认证玩家就地冻结（伤害/交互/聊天/非白名单命令拦截），认证后原地解除；支持 Fabric 服务端（登录期挑战）与 Paper 服务端（进服后 PLAY 阶段挑战）。",
+  "name": "SMPAuth Client",
+  "description": "SMPAuth 的客户端部分：缓存客户端密钥，在进服后应答 Paper 服务端的认证挑战。服务端认证逻辑由 Paper 插件 SMPAuth 完成；不安装本模组也能通过对话框输入邀请码/密码。",
   "authors": ["cosmos"],
   "contact": {},
   "license": "MIT",
-  "environment": "*",
+  "environment": "client",
   "entrypoints": {
-    "main": ["me.stellarletter.smpauth.SMPAuth"],
     "client": ["me.stellarletter.smpauth.client.SMPAuthClient"]
   },
-  "mixins": [
-    "smpauth.mixins.json"
-  ],
   "depends": {
     "fabricloader": ">=0.20.1",
     "fabric-api": "*",
     "minecraft": "~26.4",
     "java": ">=25"
-  },
-  "suggests": {
-    "mc-worlds": ">=2.3.8"
   }
 }
