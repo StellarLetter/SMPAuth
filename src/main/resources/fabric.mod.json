@@ -3,7 +3,7 @@
   "id": "smpauth",
   "version": "${version}",
   "name": "SMPAuth",
-  "description": "服务器安全认证：邀请码树 + 邀请者额度、客户端密钥缓存与挑战应答、密码兜底、管理员 /auth 放行；未认证玩家隔离在 Worlds 登录专用世界（独立世界组、空物品栏、冒险模式），认证后回到原位置。",
+  "description": "服务器安全认证：邀请码树 + 邀请者额度、客户端密钥缓存与挑战应答、密码兜底、管理员 /auth 放行；未认证玩家就地冻结（伤害/交互/聊天/非白名单命令拦截），认证后原地解除；支持 Fabric 服务端（登录期挑战）与 Paper 服务端（进服后 PLAY 阶段挑战）。",
   "authors": ["cosmos"],
   "contact": {},
   "license": "MIT",

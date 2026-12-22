@@ -10,6 +10,7 @@ public final class AuthNetworking {
 
     public static void registerPayloads() {
         PayloadTypeRegistry.clientboundPlay().register(AuthChallengePayload.TYPE, AuthChallengePayload.STREAM_CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(AuthPlayChallengePayload.TYPE, AuthPlayChallengePayload.STREAM_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(AuthKeyPayload.TYPE, AuthKeyPayload.STREAM_CODEC);
 
         PayloadTypeRegistry.serverboundPlay().register(AuthProofPayload.TYPE, AuthProofPayload.STREAM_CODEC);

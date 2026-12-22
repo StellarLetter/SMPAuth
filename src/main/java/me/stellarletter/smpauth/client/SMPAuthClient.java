@@ -4,6 +4,7 @@ import me.stellarletter.smpauth.SMPAuth;
 import me.stellarletter.smpauth.crypto.AuthCrypto;
 import me.stellarletter.smpauth.net.AuthChallengePayload;
 import me.stellarletter.smpauth.net.AuthKeyAckPayload;
+import me.stellarletter.smpauth.net.AuthPlayChallengePayload;
 import me.stellarletter.smpauth.net.AuthKeyPayload;
 import me.stellarletter.smpauth.net.AuthProofPayload;
 import me.stellarletter.smpauth.net.AuthUnavailablePayload;
@@ -43,8 +44,44 @@ public final class SMPAuthClient implements ClientModInitializer {
         ClientLoginNetworking.registerGlobalReceiver(LoginAuth.REQUEST, SMPAuthClient::handleLoginChallenge);
         ClientPlayNetworking.registerGlobalReceiver(AuthChallengePayload.TYPE, (payload, context) ->
                 context.client().execute(() -> handleChallenge(payload)));
+        // Paper 服务端：进服（PLAY）后的 challenge，通道 smpauth:login_challenge；应答走 smpauth:proof。
+        ClientPlayNetworking.registerGlobalReceiver(AuthPlayChallengePayload.TYPE, (payload, context) ->
+                context.client().execute(() -> handlePlayChallenge(payload)));
         ClientPlayNetworking.registerGlobalReceiver(AuthKeyPayload.TYPE, (payload, context) ->
                 context.client().execute(() -> handleKey(payload)));
+    }
+
+    /**
+     * Paper 进服后的 challenge：用服务器地址 + 服务端侧 UUID 的缓存密钥算 HMAC 并回 {@code smpauth:proof}；
+     * 没有该服缓存/载荷非法时回空串（Paper 按无缓存处理，随后弹密码/邀请码对话框）。
+     */
+    private static void handlePlayChallenge(AuthPlayChallengePayload payload) {
+        Minecraft minecraft = Minecraft.getInstance();
+        ServerData server = minecraft.getCurrentServer();
+        if (server == null) {
+            return;
+        }
+        UUID playerUuid;
+        byte[] nonce;
+        try {
+            playerUuid = UUID.fromString(payload.playerUuid());
+            nonce = Base64.getDecoder().decode(payload.nonce());
+        } catch (RuntimeException e) {
+            SMPAuth.LOGGER.warn("进服后认证挑战格式无效：{}", e.toString());
+            ClientPlayNetworking.send(new AuthProofPayload(""));
+            return;
+        }
+        String key = ClientKeyStore.get(server.ip, playerUuid);
+        if (key == null) {
+            ClientPlayNetworking.send(new AuthProofPayload(""));
+            return;
+        }
+        try {
+            ClientPlayNetworking.send(new AuthProofPayload(AuthCrypto.proof(key, nonce, playerUuid)));
+        } catch (RuntimeException e) {
+            SMPAuth.LOGGER.warn("处理进服后认证挑战失败：{}", e.toString());
+            ClientPlayNetworking.send(new AuthProofPayload(""));
+        }
     }
 
     private static void handleChallenge(AuthChallengePayload payload) {
