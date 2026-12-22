@@ -151,10 +151,13 @@ public final class AuthManager {
         sessions.remove(uuid);
         Session session = new Session(uuid);
         session.firstSeenMs = System.currentTimeMillis();
+        session.stageMs = session.firstSeenMs;
         session.frozen = true;
         session.freezeLocation = player.getLocation().clone();
         sessions.put(uuid, session);
-        sendChallenge(player, session);
+        // 不能在这里立刻发 challenge：Bukkit 的 sendPluginMessage 只会发给已通过 minecraft:register
+        // 声明可接收该通道的客户端，而 Fabric 客户端要在收到 GameJoin 之后才发通道声明。
+        // 由 tick() 等到通道出现后再发送。
     }
 
     public void onQuit(Player player) {
@@ -208,8 +211,11 @@ public final class AuthManager {
                 enforceFreeze(player, session);
             }
 
-            if (session.stage == Stage.CHALLENGE && nowMs - session.stageMs > CHALLENGE_TIMEOUT_MS) {
-                enterLogin(player, session);
+            if (session.stage == Stage.CHALLENGE) {
+                trySendChallenge(player, session);
+                if (nowMs - session.stageMs > CHALLENGE_TIMEOUT_MS) {
+                    enterLogin(player, session);
+                }
             } else if (session.stage == Stage.ISSUING_KEY && nowMs - session.stageMs > KEY_ACK_TIMEOUT_MS) {
                 keyAckTimedOut(player, session);
             }
@@ -217,6 +223,20 @@ public final class AuthManager {
         if (sessions.size() > online.size() + 16) {
             sessions.keySet().retainAll(online);
         }
+    }
+
+    /**
+     * 等客户端在 minecraft:register 里声明可接收 challenge 通道后再发；Paper 的
+     * {@link Player#sendPluginMessage} 会静默丢弃客户端尚未声明的通道。
+     */
+    private void trySendChallenge(Player player, Session session) {
+        if (session.nonce != null) {
+            return;
+        }
+        if (!player.getListeningPluginChannels().contains(PaperProtocol.CHANNEL_CHALLENGE)) {
+            return;
+        }
+        sendChallenge(player, session);
     }
 
     private void sendChallenge(Player player, Session session) {
@@ -267,6 +287,7 @@ public final class AuthManager {
         }
         session.clientPresent = true;
         if (mac == null || mac.isEmpty() || session.nonce == null) {
+            LOGGER.info("{} 的 SMPAuth 客户端已应答，但没有本服缓存密钥", player.getName());
             enterLogin(player, session);
             return;
         }

@@ -6,7 +6,7 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 
 - 平台：Minecraft 26.4、Java 25
   - **Fabric 模组**：Fabric Loader 0.20.1、Fabric API 0.169.4+26.4，产物 `SMPAuth-1.6.0.jar`
-  - **Paper 插件**：Paper 26.4（API 26.4，`api-version: '26.4'`），产物 `SMPAuth-Paper-2.0.0.jar`（插件名 SMPAuth）
+  - **Paper 插件**：Paper 26.4（API 26.4，`api-version: '26.4'`），产物 `SMPAuth-Paper-2.0.1.jar`（插件名 SMPAuth）
 - 依赖：
   - Fabric 服务端必须安装 `mc-worlds`（Worlds）2.3.8+26.4（提供邀请码世界组授权范围）；
   - Paper 服务端不依赖 Worlds：多世界由 Multiverse-Core 等插件管理，SMPAuth 自己读取 `settings.properties` 的 `world-groups`（组名 → 世界列表）作为世界组范围；Paper 侧不需要任何额外插件依赖；
@@ -40,9 +40,9 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 2. 想让玩家自动免邀请码登录，把 `SMPAuth-<版本>.jar` 也放进玩家的 `mods/`（推荐；Fabric 客户端 1.6.0 同时支持 Fabric 与 Paper 服务端）。不装的玩家仍可通过邀请码/密码进服。
 3. 启动服务器。首次启动会在 `config/smpauth/data.json` 创建数据文件。
 
-### Paper 服务端（`SMPAuth-Paper-2.0.0.jar`）
+### Paper 服务端（`SMPAuth-Paper-2.0.1.jar`）
 
-1. 运行 Paper 26.4（Java 25）。把 `SMPAuth-Paper-2.0.0.jar` 放进服务端 `plugins/`。不需要 Worlds；如需多世界，请自行安装 Multiverse-Core 等世界管理插件。
+1. 运行 Paper 26.4（Java 25）。把 `SMPAuth-Paper-2.0.1.jar` 放进服务端 `plugins/`。不需要 Worlds；如需多世界，请自行安装 Multiverse-Core 等世界管理插件。
 2. 启动一次服务器生成 `plugins/SMPAuth/settings.properties`，按需配置：
    - `premium-check=true/false`（与 Fabric 语义相同，默认 true；纯离线服务器设为 false）；
    - `hub-world=world`（`/hub` 目标世界的 **Bukkit 世界名**，默认 `world`）；
@@ -126,9 +126,9 @@ SMPAuth 是一套服务端邀请制认证组件，用来阻止未授权玩家进
 
 Paper 没有 Fabric 的登录期自定义查询，因此挑战推迟到玩家进入游戏后：
 
-1. 玩家 `JOIN` 后立刻原地冻结，服务端在 PLAY 阶段通过插件消息通道 `smpauth:login_challenge` 发送 challenge（一次性 32 字节 nonce + 服务端侧玩家 UUID）。
-2. 客户端模组 1.6.0 收到后用同一套 HMAC 计算证明，经 `smpauth:proof` 回传 mac（空串 = 客户端没有该服缓存密钥）；没有安装模组的客户端不应答。
-3. 服务端常量时间比较；通过则立即解除冻结并完成认证（留在原位置）。约 3 秒内没有收到有效证明按无客户端处理：弹 Dialog（密码/邀请码），或等待管理员放行。
+1. 玩家 `JOIN` 后立刻原地冻结；服务端等到客户端在 `minecraft:register` 里声明可接收 `smpauth:login_challenge` 后（Paper 的 `sendPluginMessage` 会静默丢弃未声明的通道，Fabric 客户端在收到 GameJoin 后才发这个声明），在 PLAY 阶段通过该通道发送 challenge（一次性 32 字节 nonce + 服务端侧玩家 UUID）。
+2. 客户端模组 1.6.0 收到后用同一套 HMAC 计算证明，经 `smpauth:proof` 回传 mac（空串 = 客户端没有该服缓存密钥）；没有安装模组的客户端不应答、也不声明该通道。
+3. 服务端常量时间比较；通过则立即解除冻结并完成认证（留在原位置）。进服约 3 秒内没有收到有效证明（或客户端一直未声明通道）按无客户端处理：弹 Dialog（密码/邀请码），或等待管理员放行。
 4. 新密钥同样通过 `smpauth:key` 下发、客户端回 `smpauth:key_ack` 后才写档案并放行（超时 10 秒则改为要求设置密码）。邀请码验证通过后，只有本次连接里客户端应答过 challenge 才走密钥下发，否则要求设置密码。
 5. 客户端只对当前连接服务器地址 + 服务端下发 UUID 匹配的缓存密钥应答；换服务器/换地址不会泄露证明，见下方缓存说明。
 
@@ -300,7 +300,7 @@ $env:GRADLE_USER_HOME='D:\Gradle\home'
 cd D:\COSMOS\SMP\mods\SMPAuth
 .\gradlew.bat build               # Fabric 产物 build/libs/SMPAuth-1.6.0.jar
 .\gradlew.bat test                # Fabric 单元测试（邀请码树/密码/哈希/持久化/协议字节）
-.\gradlew.bat -p paper build      # Paper 产物 paper/build/libs/SMPAuth-Paper-2.0.0.jar
+.\gradlew.bat -p paper build      # Paper 产物 paper/build/libs/SMPAuth-Paper-2.0.1.jar
 .\gradlew.bat deployToTestServer  # Fabric jar 复制到 server/26.4-fabric-localtest/mods（显式执行）
 ```
 
