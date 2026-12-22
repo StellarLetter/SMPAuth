@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "me.stellarletter"
-version = "2.0.2"
+version = "2.1.0"
 
 base {
     archivesName = "SMPAuth-Paper"
@@ -22,12 +22,17 @@ java {
 repositories {
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
+    maven("https://repo.codemc.io/repository/maven-public/")
 }
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    // Login-phase packet interception (PacketEvents plugin is installed on the server at runtime).
+    compileOnly("com.github.retrooper:packetevents-spigot:2.15.1")
+    compileOnly("com.google.code.gson:gson:2.15.0")
 
     testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation("com.google.code.gson:gson:2.15.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
 }

@@ -1,0 +1,109 @@
+package me.stellarletter.smpauth.paper.login;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import me.stellarletter.smpauth.paper.PaperSettings;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.UUID;
+
+/**
+ * 向 MUA Union 与 Mojang 的会话服务查询登录阶段客户端刚完成的 joinServer。
+ *
+ * <p>只做 HTTP 查询与“返回的名字是否等于登录名”的校验；不保存任何外部 UUID 作为玩家身份。
+ * 外部身份只在进服时用于认证，最终玩家身份仍由 Paper 离线模式按名字生成离线 UUID。</p>
+ */
+public final class ExternalAuthVerifier {
+
+    private static final String HAS_JOINED_PATH = "/sessionserver/session/minecraft/hasJoined";
+    private static final String MOJANG_HAS_JOINED_PATH = "/session/minecraft/hasJoined";
+
+    private final String muaBase;
+    private final String whitelistSites;
+    private final String mojangBase;
+    private final Duration timeout;
+    private final HttpClient client;
+
+    public ExternalAuthVerifier(PaperSettings settings) {
+        this.muaBase = settings.muaUnionBase();
+        this.whitelistSites = settings.muaWhitelistSites();
+        this.mojangBase = settings.mojangSessionBase();
+        this.timeout = Duration.ofMillis(settings.externalAuthTimeoutMs());
+        this.client = HttpClient.newBuilder()
+                .connectTimeout(timeout)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+    }
+
+    public ExternalAuthResult verify(String username, String serverId) {
+        String encodedName = URLEncoder.encode(username, StandardCharsets.UTF_8);
+        String encodedServerId = URLEncoder.encode(serverId, StandardCharsets.UTF_8);
+
+        try {
+            if (hasJoined(muaBase + HAS_JOINED_PATH, encodedName, encodedServerId, username)) {
+                boolean whitelisted = false;
+                if (!whitelistSites.isEmpty()) {
+                    try {
+                        whitelisted = hasJoined(
+                                muaBase + "/only/" + whitelistSites + HAS_JOINED_PATH,
+                                encodedName, encodedServerId, username);
+                    } catch (Exception ignored) {
+                        // 白名单查询失败时按“不在白名单”处理：照常外部认证，但不能免邀请码。
+                    }
+                }
+                return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username);
+            }
+        } catch (Exception ignored) {
+            // Union 不可达或异常：继续尝试 Mojang，最后按外部认证失败回退 SMPAuth。
+        }
+
+        try {
+            if (hasJoined(mojangBase + MOJANG_HAS_JOINED_PATH, encodedName, encodedServerId, username)) {
+                return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username);
+            }
+        } catch (Exception ignored) {
+            // 视为外部认证失败。
+        }
+        return ExternalAuthResult.failed(username);
+    }
+
+    private boolean hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
+            throws Exception {
+        URI uri = URI.create(baseUrl + "?username=" + encodedName + "&serverId=" + encodedServerId);
+        HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() != 200) {
+            return false;
+        }
+        String body = response.body();
+        if (body == null || body.isBlank()) {
+            return false;
+        }
+        JsonElement root = JsonParser.parseString(body);
+        if (!root.isJsonObject()) {
+            return false;
+        }
+        JsonObject object = root.getAsJsonObject();
+        JsonElement name = object.get("name");
+        JsonElement id = object.get("id");
+        if (name == null || !name.isJsonPrimitive() || id == null || !id.isJsonPrimitive()) {
+            return false;
+        }
+        if (!name.getAsString().equalsIgnoreCase(username)) {
+            return false;
+        }
+        try {
+            UUID.fromString(id.getAsString());
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return true;
+    }
+}

@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,9 +43,18 @@ public final class PaperSettings {
     public static final String KEY_PREMIUM_CHECK = "premium-check";
     public static final String KEY_HUB_WORLD = "hub-world";
     public static final String KEY_WORLD_GROUPS = "world-groups";
+    public static final String KEY_EXTERNAL_AUTH = "external-auth";
+    public static final String KEY_MUA_UNION_BASE = "mua-union-base";
+    public static final String KEY_MUA_WHITELIST_SITES = "mua-whitelist-sites";
+    public static final String KEY_MOJANG_SESSION_BASE = "mojang-session-base";
+    public static final String KEY_EXTERNAL_AUTH_TIMEOUT_MS = "external-auth-timeout-ms";
     public static final String DEFAULT_HUB_WORLD = "world";
     public static final String DEFAULT_WORLD_GROUPS = "default=world,world_nether,world_the_end";
     public static final String DEFAULT_GROUP_ID = "minecraft:default";
+    public static final String DEFAULT_MUA_UNION_BASE = "https://skin.mualliance.ltd/api/union/yggdrasil";
+    public static final String DEFAULT_MOJANG_SESSION_BASE = "https://sessionserver.mojang.com";
+    public static final int DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS = 5000;
+    private static final Pattern SKIN_SITE_CODES = Pattern.compile("[A-Za-z0-9_]*");
 
     private static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
     private static final Pattern GROUP_ID = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+");
@@ -52,11 +62,23 @@ public final class PaperSettings {
     private final boolean premiumCheck;
     private final String hubWorld;
     private final Map<String, List<String>> worldGroups;
+    private final boolean externalAuth;
+    private final String muaUnionBase;
+    private final String muaWhitelistSites;
+    private final String mojangSessionBase;
+    private final int externalAuthTimeoutMs;
 
-    private PaperSettings(boolean premiumCheck, String hubWorld, Map<String, List<String>> worldGroups) {
+    private PaperSettings(boolean premiumCheck, String hubWorld, Map<String, List<String>> worldGroups,
+                          boolean externalAuth, String muaUnionBase, String muaWhitelistSites,
+                          String mojangSessionBase, int externalAuthTimeoutMs) {
         this.premiumCheck = premiumCheck;
         this.hubWorld = hubWorld;
         this.worldGroups = worldGroups;
+        this.externalAuth = externalAuth;
+        this.muaUnionBase = muaUnionBase;
+        this.muaWhitelistSites = muaWhitelistSites;
+        this.mojangSessionBase = mojangSessionBase;
+        this.externalAuthTimeoutMs = externalAuthTimeoutMs;
     }
 
     public boolean premiumCheck() {
@@ -72,11 +94,36 @@ public final class PaperSettings {
         return worldGroups;
     }
 
+    public boolean externalAuth() {
+        return externalAuth;
+    }
+
+    public String muaUnionBase() {
+        return muaUnionBase;
+    }
+
+    public String muaWhitelistSites() {
+        return muaWhitelistSites;
+    }
+
+    public String mojangSessionBase() {
+        return mojangSessionBase;
+    }
+
+    public int externalAuthTimeoutMs() {
+        return externalAuthTimeoutMs;
+    }
+
     public static PaperSettings load(Path file) {
         boolean premiumCheck = true;
         String hubWorld = DEFAULT_HUB_WORLD;
         Map<String, List<String>> worldGroups = new LinkedHashMap<>();
         String rawGroups = DEFAULT_WORLD_GROUPS;
+        boolean externalAuth = true;
+        String muaUnionBase = DEFAULT_MUA_UNION_BASE;
+        String muaWhitelistSites = "";
+        String mojangSessionBase = DEFAULT_MOJANG_SESSION_BASE;
+        int externalAuthTimeoutMs = DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS;
         if (Files.isRegularFile(file)) {
             Properties properties = new Properties();
             try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -109,6 +156,47 @@ public final class PaperSettings {
             if (groups != null) {
                 rawGroups = groups;
             }
+            String external = properties.getProperty(KEY_EXTERNAL_AUTH);
+            if (external != null) {
+                String normalized = external.trim().toLowerCase(Locale.ROOT);
+                if ("false".equals(normalized)) {
+                    externalAuth = false;
+                } else if ("true".equals(normalized)) {
+                    externalAuth = true;
+                } else {
+                    LOGGER.warn("SMPAuth 设置 {} 的 {} 值无效（{}），使用默认值 true",
+                            file, KEY_EXTERNAL_AUTH, external);
+                }
+            }
+            muaUnionBase = normalizeHttpBase(file, KEY_MUA_UNION_BASE,
+                    properties.getProperty(KEY_MUA_UNION_BASE), DEFAULT_MUA_UNION_BASE);
+            mojangSessionBase = normalizeHttpBase(file, KEY_MOJANG_SESSION_BASE,
+                    properties.getProperty(KEY_MOJANG_SESSION_BASE), DEFAULT_MOJANG_SESSION_BASE);
+            String whitelist = properties.getProperty(KEY_MUA_WHITELIST_SITES);
+            if (whitelist != null) {
+                String trimmed = whitelist.trim();
+                if (SKIN_SITE_CODES.matcher(trimmed).matches()) {
+                    muaWhitelistSites = trimmed;
+                } else {
+                    LOGGER.warn("SMPAuth 设置 {} 的 {} 含非法字符（{}），已忽略该白名单",
+                            file, KEY_MUA_WHITELIST_SITES, whitelist);
+                }
+            }
+            String timeout = properties.getProperty(KEY_EXTERNAL_AUTH_TIMEOUT_MS);
+            if (timeout != null) {
+                try {
+                    int parsed = Integer.parseInt(timeout.trim());
+                    if (parsed >= 1000 && parsed <= 30000) {
+                        externalAuthTimeoutMs = parsed;
+                    } else {
+                        LOGGER.warn("SMPAuth 设置 {} 的 {} 超出 1000~30000（{}），使用默认值 {}",
+                                file, KEY_EXTERNAL_AUTH_TIMEOUT_MS, timeout, DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS);
+                    }
+                } catch (NumberFormatException e) {
+                    LOGGER.warn("SMPAuth 设置 {} 的 {} 不是整数（{}），使用默认值 {}",
+                            file, KEY_EXTERNAL_AUTH_TIMEOUT_MS, timeout, DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS);
+                }
+            }
         } else {
             try {
                 Path parent = file.getParent();
@@ -125,14 +213,52 @@ public final class PaperSettings {
                                 + "# 世界组 → 世界（Bukkit 世界名）：分号分隔多个组，组内逗号分隔世界名。\n"
                                 + "# 组名不带命名空间时按 minecraft: 处理（与邀请码的 allowedGroups 对应）；未列出的世界\n"
                                 + "# 视为独立的 minecraft:<世界名> 组。邀请码不写世界组 (= all) 时不受限制。\n"
-                                + KEY_WORLD_GROUPS + "=" + DEFAULT_WORLD_GROUPS + "\n",
+                                + KEY_WORLD_GROUPS + "=" + DEFAULT_WORLD_GROUPS + "\n"
+                                + "# 外部登录认证（需要服务器安装 PacketEvents）：MUA 联合认证 + Mojang 正版。\n"
+                                + "# 外部认证失败后回退到 SMPAuth 基础认证；没有 SMPAuth 凭据时首次回退只能由管理员 /auth 放行。\n"
+                                + KEY_EXTERNAL_AUTH + "=true\n"
+                                + "# MUA Union Yggdrasil API 根。\n"
+                                + KEY_MUA_UNION_BASE + "=" + DEFAULT_MUA_UNION_BASE + "\n"
+                                + "# 白名单皮肤站代码（多个用 _ 连接，如 MUA_SJMC）；只有这些皮肤站的 MUA 新玩家免邀请码。\n"
+                                + KEY_MUA_WHITELIST_SITES + "=\n"
+                                + "# Mojang 会话服基址（正版外部认证）。\n"
+                                + KEY_MOJANG_SESSION_BASE + "=" + DEFAULT_MOJANG_SESSION_BASE + "\n"
+                                + "# 外部认证 HTTP 超时（毫秒，1000~30000）。\n"
+                                + KEY_EXTERNAL_AUTH_TIMEOUT_MS + "=" + DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS + "\n",
                         StandardCharsets.UTF_8);
             } catch (IOException e) {
                 LOGGER.warn("创建默认 SMPAuth 设置 {} 失败：{}", file, e.toString());
             }
         }
         worldGroups.putAll(parseWorldGroups(rawGroups));
-        return new PaperSettings(premiumCheck, hubWorld, Collections.unmodifiableMap(worldGroups));
+        return new PaperSettings(premiumCheck, hubWorld, Collections.unmodifiableMap(worldGroups),
+                externalAuth, muaUnionBase, muaWhitelistSites, mojangSessionBase, externalAuthTimeoutMs);
+    }
+
+    private static String normalizeHttpBase(Path file, String key, String raw, String fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        String value = raw.trim();
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        if (value.isEmpty()) {
+            LOGGER.warn("SMPAuth 设置 {} 的 {} 为空，使用默认值 {}", file, key, fallback);
+            return fallback;
+        }
+        try {
+            URI uri = URI.create(value);
+            String scheme = uri.getScheme();
+            if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && uri.getHost() != null) {
+                return value;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // fall through to warning
+        }
+        LOGGER.warn("SMPAuth 设置 {} 的 {} 不是合法的 http(s) 地址（{}），使用默认值 {}",
+                file, key, raw, fallback);
+        return fallback;
     }
 
     /**

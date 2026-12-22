@@ -7,6 +7,9 @@ import me.stellarletter.smpauth.data.AuthException;
 import me.stellarletter.smpauth.data.AuthStore;
 import me.stellarletter.smpauth.data.InviteCode;
 import me.stellarletter.smpauth.data.PlayerRecord;
+import me.stellarletter.smpauth.paper.login.ExternalAuthProvider;
+import me.stellarletter.smpauth.paper.login.ExternalAuthResult;
+import me.stellarletter.smpauth.paper.login.ExternalAuthResults;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -87,6 +90,11 @@ public final class AuthManager {
         long lastAttemptMs;
         boolean frozen;
         Location freezeLocation;
+        /** 本次连接是否尝试过外部认证（登录阶段根据 LoginStart 的外部 UUID 判定）。 */
+        boolean externalAttempted;
+        boolean externalVerified;
+        boolean externalWhitelisted;
+        ExternalAuthProvider externalProvider;
 
         Session(UUID uuid) {
             this.uuid = uuid;
@@ -113,10 +121,15 @@ public final class AuthManager {
     }
 
     public void start() {
-        LOGGER.info("SMPAuth (Paper) 已启动：玩家档案 {} 个，邀请码 {} 张，正版判定 {}，世界组 {}",
+        LOGGER.info("SMPAuth (Paper) 已启动：玩家档案 {} 个，邀请码 {} 张，正版判定 {}，世界组 {}，外部认证 {}",
                 store.playerCount(), store.inviteCount(),
                 settings.premiumCheck() ? "开启" : "关闭（premium 固定为 false）",
-                worldGroups.groups().keySet());
+                worldGroups.groups().keySet(),
+                settings.externalAuth() ? "启用" : "关闭");
+    }
+
+    PaperSettings settings() {
+        return settings;
     }
 
     public void stop() {
@@ -157,9 +170,47 @@ public final class AuthManager {
         session.frozen = true;
         session.freezeLocation = player.getLocation().clone();
         sessions.put(uuid, session);
+
+        ExternalAuthResult external = ExternalAuthResults.consume(uuid, connectionChannelOf(player), player.getAddress());
+        if (external != null) {
+            session.externalAttempted = true;
+            session.externalVerified = external.verified();
+            session.externalWhitelisted = external.whitelisted();
+            session.externalProvider = external.provider();
+        }
+        PlayerRecord record = store.player(uuid);
+        if (session.externalVerified) {
+            // 外部认证成功：MUA 白名单皮肤站的新号免邀请码；其余外部来源（非白名单 Union、
+            // Mojang 正版）的新号仍需邀请码。已有档案直接以外部认证完成认证。
+            if (record != null || session.externalWhitelisted) {
+                completeAuth(player, session, "外部认证成功（" + externalLabel(session) + "）");
+                return;
+            }
+            session.stage = Stage.INVITE;
+            session.stageMs = System.currentTimeMillis();
+            PaperDialogs.openInvite(player, "外部认证已通过，请输入邀请码完成进服。");
+            return;
+        }
+        if (session.externalAttempted && (record == null || !record.hasCredential())) {
+            // 外部认证失败后的第一次回退：没有可用的 SMPAuth 密码/客户端密钥时不能用邀请码，
+            // 只能由管理员 /auth 放行（放行后可设置密码/下发密钥，作为以后回退用的基础凭据）。
+            session.stage = Stage.WAITING_ADMIN;
+            session.stageMs = System.currentTimeMillis();
+            say(player, "外部认证失败，且此账号没有可用的 SMPAuth 密码/客户端密钥；首次回退到 SMPAuth 基础认证"
+                    + "只能由管理员执行 /auth " + player.getName() + " 放行。");
+            return;
+        }
+        // 离线登录（未尝试外部认证）或外部失败但已有可用 SMPAuth 凭据：走原基础认证流程。
         // 不能在这里立刻发 challenge：Bukkit 的 sendPluginMessage 只会发给已通过 minecraft:register
         // 声明可接收该通道的客户端，而 Fabric 客户端要在收到 GameJoin 之后才发通道声明。
         // 由 tick() 等到通道出现后再发送。
+    }
+
+    private static String externalLabel(Session session) {
+        if (session.externalProvider == null) {
+            return "外部登录";
+        }
+        return session.externalProvider.label() + (session.externalWhitelisted ? "，白名单皮肤站" : "");
     }
 
     public void onQuit(Player player) {
@@ -529,10 +580,15 @@ public final class AuthManager {
             say(player, "当前正在完成认证，请稍候。");
             return 0;
         }
+        PlayerRecord existing = store.player(player.getUniqueId());
+        if (session.externalAttempted && !session.externalVerified
+                && (existing == null || !existing.hasCredential())) {
+            say(player, "外部认证失败；首次回退到 SMPAuth 基础认证只能由管理员 /auth 放行，不能使用邀请码。");
+            return 0;
+        }
         if (!checkRate(player, session)) {
             return 0;
         }
-        PlayerRecord existing = store.player(player.getUniqueId());
         if (existing != null && existing.hasCredential()) {
             say(player, "你的账号已绑定，无需再使用邀请码。");
             return 0;
@@ -547,6 +603,10 @@ public final class AuthManager {
         }
         attemptTracker.reset(player.getUniqueId());
         say(player, "邀请码验证成功。");
+        if (session.externalVerified) {
+            completeAuth(player, session, "外部认证成功（" + externalLabel(session) + "），邀请码已绑定");
+            return 1;
+        }
         if (session.clientPresent) {
             startKeyIssue(player, session, null, false);
             say(player, "正在下发客户端密钥…");
@@ -1150,5 +1210,34 @@ public final class AuthManager {
 
     private static void say(Player player, String message) {
         player.sendMessage(PaperChat.prefixed(message));
+    }
+
+    /**
+     * 取玩家当前连接对应的 Netty channel（经 Paper 内部对象反射）；取不到时返回 null，
+     * 由 {@link ExternalAuthResults} 按远端端口兜底。仅用于把登录阶段的外部认证结果绑定到
+     * 同一条连接，不参与权限判断。
+     */
+    private static Object connectionChannelOf(Player player) {
+        try {
+            Object handle = player.getClass().getMethod("getHandle").invoke(player);
+            Object packetListener = findFieldValue(handle, "connection");
+            Object connection = packetListener == null ? null : findFieldValue(packetListener, "connection");
+            return connection == null ? null : findFieldValue(connection, "channel");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object findFieldValue(Object target, String name) {
+        for (Class<?> type = target.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            try {
+                java.lang.reflect.Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(target);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // 继续找父类字段
+            }
+        }
+        return null;
     }
 }
