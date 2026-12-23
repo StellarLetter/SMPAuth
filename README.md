@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.1.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.2.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -68,6 +68,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 邀请码树/可复用码/世界组范围/管理员 `/auth` 放行等行为保持原样（见命令表）。
 - 客户端密钥：Fabric 客户端在 PLAY 阶段应答 `smpauth:login_challenge`，服务端校验 HMAC 后直接认证；未安装客户端时用密码。
+- 补交证明：进服 challenge 3 秒内没有有效证明会先进入密码/管理员回退；只要本次 challenge 的 nonce 尚未被管理员放行或下发新密钥清除，客户端因卡顿晚到的有效证明仍会验签并直接完成认证。晚到的无缓存密钥空应答只标记客户端存在，供后续密码/邀请码/管理员流程下发密钥。
 - 密码：PBKDF2-HMAC-SHA256（210,000 次迭代、16 字节随机盐）。
 - 未认证玩家留在原位置冻结（移动/伤害/交互/聊天/非白名单命令全部拦截）；15 分钟未完成认证会被断开。
 - 重复 ID 在 `PlayerLoginEvent` 阶段拒绝（在原版踢掉旧玩家之前）。
@@ -147,7 +148,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.1.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.2.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 

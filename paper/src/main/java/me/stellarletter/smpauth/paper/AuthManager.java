@@ -42,7 +42,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * <p>与 Fabric 侧的关键差异：</p>
  * <ul>
  *   <li>没有登录期自定义查询：玩家 JOIN 后原地冻结并立刻在 PLAY 阶段发送 challenge
- *       （通道 {@code smpauth:login_challenge}），3 秒内没有有效证明按无客户端处理。</li>
+ *       （通道 {@code smpauth:login_challenge}）。3 秒内没有有效证明先进入密码/管理员回退；
+ *       客户端卡顿后仍可补交该 challenge 的有效证明（nonce 在管理员放行或下发新密钥前一直有效）。</li>
  *   <li>认证状态与 {@link Player} 的 UUID 绑定；Paper 同一 UUID 只允许一个在线玩家连接，
  *       重复登录在 PlayerLoginEvent 里被拒绝。</li>
  *   <li>世界组来自 settings.properties 的 world-groups（替代 mc-worlds），世界用 Bukkit 世界名。</li>
@@ -390,13 +391,20 @@ public final class AuthManager {
 
     public void onProof(Player player, String mac) {
         Session session = sessions.get(player.getUniqueId());
-        if (session == null || session.stage != Stage.CHALLENGE || authenticated.contains(player.getUniqueId())) {
+        if (session == null || authenticated.contains(player.getUniqueId())) {
             return;
         }
         session.clientPresent = true;
-        if (mac == null || mac.isEmpty() || session.nonce == null) {
+        if (mac == null || mac.isEmpty()) {
             LOGGER.info("{} 的 SMPAuth 客户端已应答，但没有本服缓存密钥", player.getName());
-            enterLogin(player, session);
+            if (session.stage == Stage.CHALLENGE) {
+                enterLogin(player, session);
+            }
+            return;
+        }
+        // 3 秒 challenge 窗口超时后服务端会进入密码/等待管理员回退；客户端卡顿后补交的证明
+        // 仍使用同一个 nonce。只要 nonce 还没被管理员放行/下发新密钥清除，就继续验签。
+        if (session.nonce == null) {
             return;
         }
         PlayerRecord record = store.player(player.getUniqueId());
@@ -412,18 +420,20 @@ public final class AuthManager {
         }
         if (ok) {
             completeAuth(player, session, "客户端密钥验证成功");
-        } else {
+        } else if (session.stage == Stage.CHALLENGE) {
             enterLogin(player, session);
         }
     }
 
     public void onUnavailable(Player player) {
         Session session = sessions.get(player.getUniqueId());
-        if (session == null || session.stage != Stage.CHALLENGE || authenticated.contains(player.getUniqueId())) {
+        if (session == null || authenticated.contains(player.getUniqueId())) {
             return;
         }
         session.clientPresent = true;
-        enterLogin(player, session);
+        if (session.stage == Stage.CHALLENGE) {
+            enterLogin(player, session);
+        }
     }
 
     public void onKeyAck(Player player, long issueId) {
