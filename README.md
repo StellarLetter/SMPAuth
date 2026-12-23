@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.1.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.3.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -68,6 +68,8 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 邀请码树/可复用码/世界组范围/管理员 `/auth` 放行等行为保持原样（见命令表）。
 - 客户端密钥：Fabric 客户端在 PLAY 阶段应答 `smpauth:login_challenge`，服务端校验 HMAC 后直接认证；未安装客户端时用密码。
+- 补交证明：进服 challenge 3 秒内没有有效证明会先进入密码/管理员回退；只要本次 challenge 的 nonce 尚未被管理员放行或下发新密钥清除，客户端因卡顿晚到的有效证明仍会验签并直接完成认证。晚到的无缓存密钥空应答只标记客户端存在，供后续密码/邀请码/管理员流程下发密钥。
+- 离线启动兼容：PCL 旧版离线（Legacy）使用非标准 UUID（玩家名长度 + 稳定散列，固定 3/9 位）；服务端识别其格式后按离线放行，由 Paper 按用户名生成标准离线 UUID，再走密码/客户端密钥认证。
 - 密码：PBKDF2-HMAC-SHA256（210,000 次迭代、16 字节随机盐）。
 - 未认证玩家留在原位置冻结（移动/伤害/交互/聊天/非白名单命令全部拦截）；15 分钟未完成认证会被断开。
 - 重复 ID 在 `PlayerLoginEvent` 阶段拒绝（在原版踢掉旧玩家之前）。
@@ -147,7 +149,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.1.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.3.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 
@@ -158,7 +160,7 @@ cd D:\COSMOS\SMP\plugins\SMPAuth
 
 ## 已知限制
 
-- 正版/MUA 客户端若以离线启动，则 LoginStart 的 UUID 是离线 UUID，会走 SMPAuth 基础认证，不会使用外部认证；这是有意设计的，外部认证需要启动器外置/正版登录。
+- 正版/MUA 客户端若以离线启动且启动器传入标准离线 UUID（或 PCL 旧版离线 UUID），会走 SMPAuth 基础认证，不会使用外部认证；外部认证需要启动器外置/正版登录。其他启动器如传入无法识别的非标准离线 UUID，仍会被当作外部认证，客户端可能在 `joinServer` 阶段失败。
 - 客户端本地 `joinServer` 失败会在客户端侧断开，服务端无法回退；服务端 `hasJoined` 失败会回退到 SMPAuth。
 - 外部认证不依赖 ZstdNet 或 Fabric 客户端模组：普通非压缩连接会启用原版 26.4 AES/CFB8 加密；只有 ZstdNet 压缩连接为保留明文压缩而跳过加密（传输机密性由外部认证/网络层保证，不由本插件提供）。
 - 外部认证结果（含外部 UUID）只对本次登录连接有效（绑定 Netty channel，2 分钟过期），不会成为可复用的令牌。

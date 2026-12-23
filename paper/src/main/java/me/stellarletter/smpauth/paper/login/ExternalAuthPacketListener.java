@@ -38,7 +38,8 @@ import java.util.regex.Pattern;
  *
  * <p>服务端保持离线模式与离线 UUID：客户端在 LoginStart 里声称的 UUID 与按名字算出的离线 UUID
  * 不同（说明启动器用外置登录/正版账号启动）时，拦截登录包，按 26.4 的 X25519 会话密钥交换让
- * 客户端完成 joinServer，再由 SMPAuth 自己向 Union/Mojang 查询 hasJoined。</p>
+ * 客户端完成 joinServer，再由 SMPAuth 自己向 Union/Mojang 查询 hasJoined。PCL 旧版离线启动
+ * 使用自己的非标准离线 UUID，SMPAuth 识别其格式后按离线放行，避免误触发外部认证。</p>
  *
  * <p>认证结果只作为“本次登录的外部认证凭据”交给 {@link ExternalAuthResults}，无论成功失败都会
  * 让登录继续（回退到 SMPAuth 基础认证）；认证失败不会在登录阶段踢人。加密策略：ZstdNet 压缩
@@ -118,7 +119,7 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
             return;
         }
         UUID offlineUuid = offlineUuid(username);
-        if (offlineUuid.equals(claimed.get())) {
+        if (offlineUuid.equals(claimed.get()) || PclLegacyOfflineUuid.matches(username, claimed.get())) {
             return; // 离线启动：原样放行，走 SMPAuth 基础认证
         }
 
