@@ -4,6 +4,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import me.stellarletter.smpauth.paper.PaperSettings;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -22,6 +24,7 @@ import java.util.UUID;
  */
 public final class ExternalAuthVerifier {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
     private static final String HAS_JOINED_PATH = "/sessionserver/session/minecraft/hasJoined";
     private static final String MOJANG_HAS_JOINED_PATH = "/session/minecraft/hasJoined";
 
@@ -61,8 +64,9 @@ public final class ExternalAuthVerifier {
                 }
                 return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username, muaId);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
             // Union 不可达或异常：继续尝试 Mojang，最后按外部认证失败回退 SMPAuth。
+            LOGGER.warn("登录阶段外部认证 {}：MUA 查询失败：{}", username, e.toString());
         }
 
         try {
@@ -70,8 +74,9 @@ public final class ExternalAuthVerifier {
             if (mojangId != null) {
                 return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username, mojangId);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
             // 视为外部认证失败。
+            LOGGER.warn("登录阶段外部认证 {}：Mojang 查询失败：{}", username, e.toString());
         }
         return ExternalAuthResult.failed(username);
     }
@@ -83,6 +88,9 @@ public final class ExternalAuthVerifier {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() != 200) {
+            if (response.statusCode() != 204) {
+                LOGGER.info("登录阶段外部认证查询未命中：{} 返回 HTTP {}", baseUrl, response.statusCode());
+            }
             return null;
         }
         String body = response.body();
@@ -102,8 +110,24 @@ public final class ExternalAuthVerifier {
         if (!name.getAsString().equalsIgnoreCase(username)) {
             return null;
         }
+        return parseUuid(id.getAsString());
+    }
+
+    /**
+     * 解析 hasJoined 返回的 UUID。Mojang 的接口返回不带连字符的 32 位十六进制，
+     * Union/白名单皮肤站可能返回带连字符格式，两种都接受；非法返回 null。
+     */
+    static UUID parseUuid(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.length() == 32) {
+            value = value.substring(0, 8) + "-" + value.substring(8, 12) + "-" + value.substring(12, 16)
+                    + "-" + value.substring(16, 20) + "-" + value.substring(20);
+        }
         try {
-            return UUID.fromString(id.getAsString());
+            return UUID.fromString(value);
         } catch (IllegalArgumentException e) {
             return null;
         }

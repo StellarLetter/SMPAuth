@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.0.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.1.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -147,7 +147,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.0.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.1.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 
