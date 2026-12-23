@@ -34,6 +34,7 @@ public final class ExternalAuthVerifier {
     private static final long UNION_PROFILE_CACHE_TTL_MS = 5L * 60_000L;
 
     private final String muaBase;
+    private final String unionProfileBase;
     private final String whitelistSites;
     private final String mojangBase;
     private final Duration timeout;
@@ -42,6 +43,7 @@ public final class ExternalAuthVerifier {
 
     public ExternalAuthVerifier(PaperSettings settings) {
         this.muaBase = settings.muaUnionBase();
+        this.unionProfileBase = unionProfileBase(settings.muaUnionBase());
         this.whitelistSites = settings.muaWhitelistSites();
         this.mojangBase = settings.mojangSessionBase();
         this.timeout = Duration.ofMillis(settings.externalAuthTimeoutMs());
@@ -107,17 +109,22 @@ public final class ExternalAuthVerifier {
         boolean matched = false;
         try {
             String encodedName = URLEncoder.encode(username, StandardCharsets.UTF_8);
-            URI uri = URI.create(muaBase + UNION_PROFILE_BY_NAME_PATH + encodedName);
+            URI uri = URI.create(unionProfileBase + UNION_PROFILE_BY_NAME_PATH + encodedName);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() == 200) {
                 UUID unionUuid = parseUnionProfileUuid(response.body());
                 matched = claimedUuid.equals(unionUuid);
-                if (unionUuid != null && !matched) {
+                if (unionUuid == null) {
+                    LOGGER.info("登录阶段外部认证 {}：MUA Union 档案查询返回内容无法解析 uuid：{}",
+                            username, abbreviate(response.body()));
+                } else if (!matched) {
                     LOGGER.info("登录阶段外部认证 {}：MUA Union 档案 UUID {} 与登录声明的 UUID {} 不一致",
                             username, unionUuid, claimedUuid);
                 }
-            } else if (response.statusCode() != 404) {
+            } else if (response.statusCode() == 404) {
+                LOGGER.info("登录阶段外部认证 {}：MUA Union 档案查询未命中（404）", username);
+            } else {
                 LOGGER.info("登录阶段外部认证 {}：MUA Union 档案查询返回 HTTP {}", username, response.statusCode());
             }
         } catch (Exception e) {
@@ -125,6 +132,23 @@ public final class ExternalAuthVerifier {
         }
         unionProfileCache.put(key, new UnionProfileEntry(now + UNION_PROFILE_CACHE_TTL_MS, matched));
         return matched;
+    }
+
+    /**
+     * Union 的 profile 查询接口在 Union 根（{@code .../api/union}）下，而 Yggdrasil（含
+     * {@code /only/..}、{@code /excludes/..} 变体）在 {@code .../api/union/yggdrasil...} 下，
+     * 因此要从 {@code mua-union-base} 中去掉 {@code /yggdrasil} 及其后面的路径。
+     */
+    static String unionProfileBase(String muaUnionBase) {
+        if (muaUnionBase == null) {
+            return "";
+        }
+        String base = muaUnionBase.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        int index = base.indexOf("/yggdrasil");
+        return index > 0 ? base.substring(0, index) : base;
     }
 
     /** 解析 Union profile 映射响应里的 uuid 字段；格式不对返回 null。 */

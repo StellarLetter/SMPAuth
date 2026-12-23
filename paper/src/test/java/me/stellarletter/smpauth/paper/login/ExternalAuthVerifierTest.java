@@ -37,6 +37,19 @@ class ExternalAuthVerifierTest {
     }
 
     @Test
+    void derivesUnionProfileBaseFromYggdrasilBase() {
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil"));
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil/only/MUA_SJMC"));
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil/excludes/SJMC/"));
+        assertEquals("https://example.com/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://example.com/api/union"));
+        assertEquals("", ExternalAuthVerifier.unionProfileBase(null));
+    }
+
+    @Test
     void rejectsInvalidUuid() {
         assertNull(ExternalAuthVerifier.parseUuid(null));
         assertNull(ExternalAuthVerifier.parseUuid(""));
