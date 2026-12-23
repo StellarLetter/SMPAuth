@@ -4,11 +4,12 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.5.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.6.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
   - 可选 ZstdNet：仅用于压缩；SMPAuth 不依赖 ZstdNet 做认证。压缩连接由 ZstdNet 打传输标记，SMPAuth 认证后对这些连接不启用加密，以保留明文压缩。
+  - 可选 **SkinsRestorer**（`softdepend`，以 API 15.12.6 编译、运行时由 SkinsRestorer 15.12.x 提供）：外部认证成功且 `hasJoined` 返回已签名 `textures` 时，SMPAuth 把该皮肤保存为玩家的 SkinsRestorer 皮肤并立即应用；未安装、未启用或 API 不可用时跳过，不影响认证。
 - 客户端：
   - 原版客户端即可进服。认证输入使用服务端下发的原版对话框；未安装 Fabric 客户端模组时走密码流程。
   - 外部登录需要启动器配置 authlib-injector（MUA/成员皮肤站外置登录，或 Mojang 正版登录），客户端不需要安装额外模组。
@@ -64,6 +65,12 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 - 只有**新名字**（无档案）才能被白名单 MUA 免邀请认领；已有名字必须先用原密码/客户端密钥或管理员放行证明归属，之后才绑定。
 - 绑定成功后外部认证代替密码/客户端密钥；原来的密码/客户端密钥**不删除**，玩家离线启动或外部校验失败时仍可使用 `/login` 或客户端密钥作为备用。
 - 绑定按外部 UUID 记录，但本地身份仍是“当前用户名 → 离线 UUID”。因此外部角色**改名**后会得到另一个离线 UUID，旧绑定不会自动迁移；请使用原用户名，或由管理员处理档案迁移。
+
+### 外部认证皮肤同步
+
+- 外部认证的 `hasJoined` 响应带有已签名 `textures` 属性（MUA/Union 与 Mojang 均应返回）时，该属性随本次认证结果保留；玩家通过 SMPAuth 认证后，若已安装并启用 SkinsRestorer，SMPAuth 把皮肤存为 `smpauth-<provider>-<玩家 UUID>` 自定义皮肤条目并把玩家的 SkinsRestorer 皮肤选择指向它，随后应用到该玩家（含皮肤与披风纹理）。
+- 每次外部认证成功都会重新同步，因此皮肤站上更换皮肤后，用外置登录/正版重新进服即可更新。离线登录或外部认证失败不会触发同步，沿用 SkinsRestorer 已保存的皮肤选择。
+- `hasJoined` 未返回 `textures`、缺少签名或值为空时不同步，其他行为不变。
 
 ### 基础认证（原有 SMPAuth）
 
@@ -153,7 +160,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.5.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.6.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 

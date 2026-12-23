@@ -1,10 +1,13 @@
 package me.stellarletter.smpauth.paper.login;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 class ExternalAuthVerifierTest {
@@ -55,5 +58,32 @@ class ExternalAuthVerifierTest {
         assertNull(ExternalAuthVerifier.parseUuid(""));
         assertNull(ExternalAuthVerifier.parseUuid("not-a-uuid"));
         assertNull(ExternalAuthVerifier.parseUuid("47442dd136f443dcb4190b8585ed046"));
+    }
+
+    @Test
+    void parsesSignedTexturesProperty() {
+        JsonObject profile = JsonParser.parseString(
+                "{\"properties\":[{\"name\":\"textures\",\"value\":\"abc\",\"signature\":\"sig\"}]}").getAsJsonObject();
+        ExternalAuthResult.SkinTextures skin = ExternalAuthVerifier.parseTextures(profile);
+        assertNotNull(skin);
+        assertEquals("abc", skin.value());
+        assertEquals("sig", skin.signature());
+    }
+
+    @Test
+    void rejectsTexturesWithoutSignature() {
+        JsonObject unsigned = JsonParser.parseString(
+                "{\"properties\":[{\"name\":\"textures\",\"value\":\"abc\"}]}").getAsJsonObject();
+        assertNull(ExternalAuthVerifier.parseTextures(unsigned));
+
+        JsonObject emptySignature = JsonParser.parseString(
+                "{\"properties\":[{\"name\":\"textures\",\"value\":\"abc\",\"signature\":\"\"}]}").getAsJsonObject();
+        assertNull(ExternalAuthVerifier.parseTextures(emptySignature));
+
+        JsonObject otherProperty = JsonParser.parseString(
+                "{\"properties\":[{\"name\":\"other\",\"value\":\"abc\",\"signature\":\"sig\"}]}").getAsJsonObject();
+        assertNull(ExternalAuthVerifier.parseTextures(otherProperty));
+
+        assertNull(ExternalAuthVerifier.parseTextures(new JsonObject()));
     }
 }

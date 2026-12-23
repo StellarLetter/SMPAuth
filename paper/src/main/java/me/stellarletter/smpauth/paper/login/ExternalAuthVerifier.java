@@ -22,8 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 向 MUA Union 与 Mojang 的会话服务查询登录阶段客户端刚完成的 joinServer。
  *
- * <p>只做 HTTP 查询与“返回的名字是否等于登录名”的校验。返回的外部账号 UUID 仅用于
- * 外部身份绑定（{@code ExternalBinding}）；玩家身份仍由 Paper 离线模式按名字生成离线 UUID。</p>
+ * <p>只做 HTTP 查询与“返回的名字是否等于登录名”的校验，并保留 {@code hasJoined} 返回的
+ * 已签名 {@code textures} 属性，供玩家认证成功后同步给可选的 SkinsRestorer。返回的外部账号
+ * UUID 仅用于外部身份绑定（{@code ExternalBinding}）；玩家身份仍由 Paper 离线模式按名字生成离线 UUID。</p>
  */
 public final class ExternalAuthVerifier {
 
@@ -58,8 +59,8 @@ public final class ExternalAuthVerifier {
         String encodedServerId = URLEncoder.encode(serverId, StandardCharsets.UTF_8);
 
         try {
-            UUID muaId = hasJoined(muaBase + HAS_JOINED_PATH, encodedName, encodedServerId, username);
-            if (muaId != null) {
+            HasJoinedResponse mua = hasJoined(muaBase + HAS_JOINED_PATH, encodedName, encodedServerId, username);
+            if (mua != null) {
                 boolean whitelisted = false;
                 if (!whitelistSites.isEmpty()) {
                     try {
@@ -70,7 +71,7 @@ public final class ExternalAuthVerifier {
                         // 白名单查询失败时按“不在白名单”处理：照常外部认证，但不能免邀请码。
                     }
                 }
-                return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username, muaId);
+                return new ExternalAuthResult(ExternalAuthProvider.MUA, whitelisted, username, mua.uuid(), mua.skin());
             }
         } catch (Exception e) {
             // Union 不可达或异常：继续尝试 Mojang，最后按外部认证失败回退 SMPAuth。
@@ -78,9 +79,9 @@ public final class ExternalAuthVerifier {
         }
 
         try {
-            UUID mojangId = hasJoined(mojangBase + MOJANG_HAS_JOINED_PATH, encodedName, encodedServerId, username);
-            if (mojangId != null) {
-                return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username, mojangId);
+            HasJoinedResponse mojang = hasJoined(mojangBase + MOJANG_HAS_JOINED_PATH, encodedName, encodedServerId, username);
+            if (mojang != null) {
+                return new ExternalAuthResult(ExternalAuthProvider.MOJANG, false, username, mojang.uuid(), mojang.skin());
             }
         } catch (Exception e) {
             // 视为外部认证失败。
@@ -181,8 +182,8 @@ public final class ExternalAuthVerifier {
         }
     }
 
-    /** {@code hasJoined} 确认后返回外部账号 UUID；未确认/无效返回 null。 */
-    private UUID hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
+    /** {@code hasJoined} 确认后返回外部账号 UUID 与已签名皮肤；未确认/无效返回 null。 */
+    private HasJoinedResponse hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
             throws Exception {
         URI uri = URI.create(baseUrl + "?username=" + encodedName + "&serverId=" + encodedServerId);
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
@@ -217,8 +218,41 @@ public final class ExternalAuthVerifier {
         UUID uuid = parseUuid(id.getAsString());
         if (uuid == null) {
             LOGGER.info("登录阶段外部认证 {}：{} 返回的 id 不是合法 UUID：{}", username, baseUrl, id.getAsString());
+            return null;
         }
-        return uuid;
+        return new HasJoinedResponse(uuid, parseTextures(object));
+    }
+
+    /** 从 hasJoined 的 properties 中取已签名的 textures 属性；没有或缺少签名时返回 null。 */
+    static ExternalAuthResult.SkinTextures parseTextures(JsonObject profile) {
+        JsonElement properties = profile.get("properties");
+        if (properties == null || !properties.isJsonArray()) {
+            return null;
+        }
+        for (JsonElement element : properties.getAsJsonArray()) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject property = element.getAsJsonObject();
+            JsonElement name = property.get("name");
+            if (name == null || !name.isJsonPrimitive() || !"textures".equals(name.getAsString())) {
+                continue;
+            }
+            JsonElement value = property.get("value");
+            JsonElement signature = property.get("signature");
+            if (value == null || !value.isJsonPrimitive() || signature == null || !signature.isJsonPrimitive()) {
+                continue;
+            }
+            String textureValue = value.getAsString();
+            String textureSignature = signature.getAsString();
+            if (!textureValue.isEmpty() && !textureSignature.isEmpty()) {
+                return new ExternalAuthResult.SkinTextures(textureValue, textureSignature);
+            }
+        }
+        return null;
+    }
+
+    private record HasJoinedResponse(UUID uuid, ExternalAuthResult.SkinTextures skin) {
     }
 
     private static String abbreviate(String body) {

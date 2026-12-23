@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "me.stellarletter"
-version = "2.2.5"
+version = "2.2.6"
 
 base {
     archivesName = "SMPAuth-Paper"
@@ -29,6 +29,8 @@ dependencies {
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
     // Login-phase packet interception (PacketEvents plugin is installed on the server at runtime).
     compileOnly("com.github.retrooper:packetevents-spigot:2.15.1")
+    // Optional SkinsRestorer integration: the API classes are supplied at runtime by the installed plugin.
+    compileOnly("net.skinsrestorer:skinsrestorer-api:15.12.6")
     compileOnly("com.google.code.gson:gson:2.15.0")
 
     testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
