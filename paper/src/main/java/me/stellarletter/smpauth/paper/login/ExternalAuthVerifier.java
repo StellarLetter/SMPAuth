@@ -14,7 +14,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 向 MUA Union 与 Mojang 的会话服务查询登录阶段客户端刚完成的 joinServer。
@@ -27,12 +30,15 @@ public final class ExternalAuthVerifier {
     private static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
     private static final String HAS_JOINED_PATH = "/sessionserver/session/minecraft/hasJoined";
     private static final String MOJANG_HAS_JOINED_PATH = "/session/minecraft/hasJoined";
+    private static final String UNION_PROFILE_BY_NAME_PATH = "/profile/mapped/byname/";
+    private static final long UNION_PROFILE_CACHE_TTL_MS = 5L * 60_000L;
 
     private final String muaBase;
     private final String whitelistSites;
     private final String mojangBase;
     private final Duration timeout;
     private final HttpClient client;
+    private final Map<String, UnionProfileEntry> unionProfileCache = new ConcurrentHashMap<>();
 
     public ExternalAuthVerifier(PaperSettings settings) {
         this.muaBase = settings.muaUnionBase();
@@ -81,6 +87,76 @@ public final class ExternalAuthVerifier {
         return ExternalAuthResult.failed(username);
     }
 
+    /**
+     * 该名字是否是 MUA Union 档案且档案 UUID 等于登录时声明的 UUID。
+     *
+     * <p>用于 LoginStart 声明的 UUID 恰好等于离线 UUID 的情况：Blessing Skin 默认按角色名生成
+     * UUID，MUA 账号因此常常和离线 UUID 相同。只查 Union 的 profile 映射（不查 hasJoined，
+     * 后者需要本次登录刚完成的 joinServer），结果做短 TTL 缓存。</p>
+     */
+    public boolean isUnionProfile(String username, UUID claimedUuid) {
+        if (username == null || claimedUuid == null) {
+            return false;
+        }
+        String key = username.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        UnionProfileEntry cached = unionProfileCache.get(key);
+        if (cached != null && cached.expiresAtMs > now) {
+            return cached.matched;
+        }
+        boolean matched = false;
+        try {
+            String encodedName = URLEncoder.encode(username, StandardCharsets.UTF_8);
+            URI uri = URI.create(muaBase + UNION_PROFILE_BY_NAME_PATH + encodedName);
+            HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() == 200) {
+                UUID unionUuid = parseUnionProfileUuid(response.body());
+                matched = claimedUuid.equals(unionUuid);
+                if (unionUuid != null && !matched) {
+                    LOGGER.info("登录阶段外部认证 {}：MUA Union 档案 UUID {} 与登录声明的 UUID {} 不一致",
+                            username, unionUuid, claimedUuid);
+                }
+            } else if (response.statusCode() != 404) {
+                LOGGER.info("登录阶段外部认证 {}：MUA Union 档案查询返回 HTTP {}", username, response.statusCode());
+            }
+        } catch (Exception e) {
+            LOGGER.warn("登录阶段外部认证 {}：MUA Union 档案查询失败：{}", username, e.toString());
+        }
+        unionProfileCache.put(key, new UnionProfileEntry(now + UNION_PROFILE_CACHE_TTL_MS, matched));
+        return matched;
+    }
+
+    /** 解析 Union profile 映射响应里的 uuid 字段；格式不对返回 null。 */
+    static UUID parseUnionProfileUuid(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            JsonElement root = JsonParser.parseString(body);
+            if (!root.isJsonObject()) {
+                return null;
+            }
+            JsonElement uuid = root.getAsJsonObject().get("uuid");
+            if (uuid == null || !uuid.isJsonPrimitive()) {
+                return null;
+            }
+            return parseUuid(uuid.getAsString());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static final class UnionProfileEntry {
+        final long expiresAtMs;
+        final boolean matched;
+
+        UnionProfileEntry(long expiresAtMs, boolean matched) {
+            this.expiresAtMs = expiresAtMs;
+            this.matched = matched;
+        }
+    }
+
     /** {@code hasJoined} 确认后返回外部账号 UUID；未确认/无效返回 null。 */
     private UUID hasJoined(String baseUrl, String encodedName, String encodedServerId, String username)
             throws Exception {
@@ -95,22 +171,35 @@ public final class ExternalAuthVerifier {
         }
         String body = response.body();
         if (body == null || body.isBlank()) {
+            LOGGER.info("登录阶段外部认证查询返回空响应：{}", baseUrl);
             return null;
         }
         JsonElement root = JsonParser.parseString(body);
         if (!root.isJsonObject()) {
+            LOGGER.info("登录阶段外部认证查询返回非 JSON 对象：{}：{}", baseUrl, abbreviate(body));
             return null;
         }
         JsonObject object = root.getAsJsonObject();
         JsonElement name = object.get("name");
         JsonElement id = object.get("id");
         if (name == null || !name.isJsonPrimitive() || id == null || !id.isJsonPrimitive()) {
+            LOGGER.info("登录阶段外部认证查询返回内容缺少 name/id：{}：{}", baseUrl, abbreviate(body));
             return null;
         }
         if (!name.getAsString().equalsIgnoreCase(username)) {
+            LOGGER.info("登录阶段外部认证 {}：{} 返回名字 {} 与登录名不一致", username, baseUrl, name.getAsString());
             return null;
         }
-        return parseUuid(id.getAsString());
+        UUID uuid = parseUuid(id.getAsString());
+        if (uuid == null) {
+            LOGGER.info("登录阶段外部认证 {}：{} 返回的 id 不是合法 UUID：{}", username, baseUrl, id.getAsString());
+        }
+        return uuid;
+    }
+
+    private static String abbreviate(String body) {
+        String trimmed = body.replaceAll("\\s+", " ").trim();
+        return trimmed.length() <= 200 ? trimmed : trimmed.substring(0, 200) + "…";
     }
 
     /**

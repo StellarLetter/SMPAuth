@@ -46,6 +46,7 @@ public final class PaperSettings {
     public static final String KEY_EXTERNAL_AUTH = "external-auth";
     public static final String KEY_MUA_UNION_BASE = "mua-union-base";
     public static final String KEY_MUA_WHITELIST_SITES = "mua-whitelist-sites";
+    public static final String KEY_MUA_FORCE_OFFLINE_NAMES = "mua-force-offline-names";
     public static final String KEY_MOJANG_SESSION_BASE = "mojang-session-base";
     public static final String KEY_EXTERNAL_AUTH_TIMEOUT_MS = "external-auth-timeout-ms";
     public static final String DEFAULT_HUB_WORLD = "world";
@@ -55,6 +56,7 @@ public final class PaperSettings {
     public static final String DEFAULT_MOJANG_SESSION_BASE = "https://sessionserver.mojang.com";
     public static final int DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS = 5000;
     private static final Pattern SKIN_SITE_CODES = Pattern.compile("[A-Za-z0-9_]*");
+    private static final Pattern FORCE_OFFLINE_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
 
     private static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
     private static final Pattern GROUP_ID = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+");
@@ -65,18 +67,20 @@ public final class PaperSettings {
     private final boolean externalAuth;
     private final String muaUnionBase;
     private final String muaWhitelistSites;
+    private final Set<String> muaForceOfflineNames;
     private final String mojangSessionBase;
     private final int externalAuthTimeoutMs;
 
     private PaperSettings(boolean premiumCheck, String hubWorld, Map<String, List<String>> worldGroups,
                           boolean externalAuth, String muaUnionBase, String muaWhitelistSites,
-                          String mojangSessionBase, int externalAuthTimeoutMs) {
+                          Set<String> muaForceOfflineNames, String mojangSessionBase, int externalAuthTimeoutMs) {
         this.premiumCheck = premiumCheck;
         this.hubWorld = hubWorld;
         this.worldGroups = worldGroups;
         this.externalAuth = externalAuth;
         this.muaUnionBase = muaUnionBase;
         this.muaWhitelistSites = muaWhitelistSites;
+        this.muaForceOfflineNames = muaForceOfflineNames;
         this.mojangSessionBase = mojangSessionBase;
         this.externalAuthTimeoutMs = externalAuthTimeoutMs;
     }
@@ -106,6 +110,11 @@ public final class PaperSettings {
         return muaWhitelistSites;
     }
 
+    /** 强制按离线登录处理的玩家名（小写）；这些名字即使存在于 MUA Union 也不触发外部认证握手。 */
+    public boolean isMuaForceOffline(String name) {
+        return name != null && muaForceOfflineNames.contains(name.toLowerCase(Locale.ROOT));
+    }
+
     public String mojangSessionBase() {
         return mojangSessionBase;
     }
@@ -122,6 +131,7 @@ public final class PaperSettings {
         boolean externalAuth = true;
         String muaUnionBase = DEFAULT_MUA_UNION_BASE;
         String muaWhitelistSites = "";
+        Set<String> muaForceOfflineNames = new LinkedHashSet<>();
         String mojangSessionBase = DEFAULT_MOJANG_SESSION_BASE;
         int externalAuthTimeoutMs = DEFAULT_EXTERNAL_AUTH_TIMEOUT_MS;
         if (Files.isRegularFile(file)) {
@@ -182,6 +192,21 @@ public final class PaperSettings {
                             file, KEY_MUA_WHITELIST_SITES, whitelist);
                 }
             }
+            String forceOffline = properties.getProperty(KEY_MUA_FORCE_OFFLINE_NAMES);
+            if (forceOffline != null) {
+                for (String entry : forceOffline.split(",")) {
+                    String name = entry.trim();
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    if (FORCE_OFFLINE_NAME.matcher(name).matches()) {
+                        muaForceOfflineNames.add(name.toLowerCase(Locale.ROOT));
+                    } else {
+                        LOGGER.warn("SMPAuth 设置 {} 的 {} 含非法玩家名（{}），已忽略",
+                                file, KEY_MUA_FORCE_OFFLINE_NAMES, name);
+                    }
+                }
+            }
             String timeout = properties.getProperty(KEY_EXTERNAL_AUTH_TIMEOUT_MS);
             if (timeout != null) {
                 try {
@@ -221,6 +246,9 @@ public final class PaperSettings {
                                 + KEY_MUA_UNION_BASE + "=" + DEFAULT_MUA_UNION_BASE + "\n"
                                 + "# 白名单皮肤站代码（多个用 _ 连接，如 MUA_SJMC）；只有这些皮肤站的 MUA 新玩家免邀请码。\n"
                                 + KEY_MUA_WHITELIST_SITES + "=\n"
+                                + "# 强制离线名单（逗号分隔的玩家名）：这些名字即使存在于 MUA Union 也按离线登录处理，\n"
+                                + "# 不触发登录阶段外部认证握手（用于名字恰好是 Union 档案、但玩家实际用离线启动的情况）。\n"
+                                + KEY_MUA_FORCE_OFFLINE_NAMES + "=\n"
                                 + "# Mojang 会话服基址（正版外部认证）。\n"
                                 + KEY_MOJANG_SESSION_BASE + "=" + DEFAULT_MOJANG_SESSION_BASE + "\n"
                                 + "# 外部认证 HTTP 超时（毫秒，1000~30000）。\n"
@@ -232,7 +260,8 @@ public final class PaperSettings {
         }
         worldGroups.putAll(parseWorldGroups(rawGroups));
         return new PaperSettings(premiumCheck, hubWorld, Collections.unmodifiableMap(worldGroups),
-                externalAuth, muaUnionBase, muaWhitelistSites, mojangSessionBase, externalAuthTimeoutMs);
+                externalAuth, muaUnionBase, muaWhitelistSites, Collections.unmodifiableSet(muaForceOfflineNames),
+                mojangSessionBase, externalAuthTimeoutMs);
     }
 
     private static String normalizeHttpBase(Path file, String key, String raw, String fallback) {

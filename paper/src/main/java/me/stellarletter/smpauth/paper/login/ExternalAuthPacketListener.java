@@ -55,6 +55,7 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
     private static final String ENCRYPT_HANDLER = "smpauth_encrypt";
     private static final long PENDING_TTL_MS = 60_000L;
 
+    private final PaperSettings settings;
     private final ExternalAuthVerifier verifier;
     private final SecureRandom random = new SecureRandom();
     private final Map<Object, Pending> pending = new HashMap<>();
@@ -62,6 +63,7 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
     private final ExecutorService executor;
 
     public ExternalAuthPacketListener(PaperSettings settings) {
+        this.settings = settings;
         this.verifier = new ExternalAuthVerifier(settings);
         this.executor = Executors.newFixedThreadPool(4, r -> {
             Thread thread = new Thread(r, "smpauth-external-auth");
@@ -118,12 +120,83 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
         if (claimed.isEmpty()) {
             return;
         }
-        UUID offlineUuid = offlineUuid(username);
-        if (offlineUuid.equals(claimed.get()) || PclLegacyOfflineUuid.matches(username, claimed.get())) {
-            return; // 离线启动：原样放行，走 SMPAuth 基础认证
+        if (PclLegacyOfflineUuid.matches(username, claimed.get())) {
+            return; // PCL 旧版离线启动：原样放行，走 SMPAuth 基础认证
         }
+        UUID offlineUuid = offlineUuid(username);
+        if (offlineUuid.equals(claimed.get())) {
+            if (settings.isMuaForceOffline(username)) {
+                SMPAuthPlugin.LOGGER.info("登录阶段外部认证 {}：在强制离线名单中，按离线登录处理", username);
+                return;
+            }
+            // MUA / Blessing Skin 账号默认按角色名生成 UUID，声明的 UUID 常等于离线 UUID。
+            // 先查 Union 档案映射确认是否是 MUA 账号，再决定发不发外部认证握手。
+            beginUnionProfileCheck(event, user, channel, start, username, offlineUuid);
+            return;
+        }
+        beginExternalAuth(event, user, channel, start, username, offlineUuid);
+    }
 
+    /** 外部登录（声明 UUID 与离线 UUID 不同）：拦截 LoginStart，发送 26.4 密钥交换请求。 */
+    private void beginExternalAuth(PacketReceiveEvent event, User user, Object channel,
+                                   WrapperLoginClientLoginStart start, String username, UUID offlineUuid) {
         event.setCancelled(true);
+        Pending login = preparePending(user, channel, start, username, offlineUuid);
+        user.sendPacket(new WrapperLoginServerEncryptionRequest(
+                login.handshake.salt(), login.handshake.serverId(),
+                login.handshake.keyPair().getPublic().getEncoded(), true));
+    }
+
+    /**
+     * 声明的 UUID 等于离线 UUID 时，异步向 Union 查询该名字的映射档案；只有 UUID 也对得上才
+     * 当作 MUA 外部登录继续握手，否则重新注入 LoginStart 按离线登录放行。
+     */
+    private void beginUnionProfileCheck(PacketReceiveEvent event, User user, Object channel,
+                                        WrapperLoginClientLoginStart start, String username, UUID offlineUuid) {
+        event.setCancelled(true);
+        Pending login = preparePending(user, channel, start, username, offlineUuid);
+        try {
+            executor.execute(() -> {
+                boolean unionProfile;
+                try {
+                    unionProfile = verifier.isUnionProfile(username, login.claimedUuid);
+                } catch (Throwable t) {
+                    SMPAuthPlugin.LOGGER.warn("{} 的 MUA Union 档案检查失败：{}", username, t.toString());
+                    unionProfile = false;
+                }
+                boolean matched = unionProfile;
+                ChannelHelper.runInEventLoop(channel, () -> {
+                    Pending current;
+                    synchronized (pending) {
+                        current = pending.get(channel);
+                    }
+                    if (current != login) {
+                        return;
+                    }
+                    if (matched) {
+                        SMPAuthPlugin.LOGGER.info("登录阶段外部认证 {}：UUID 与离线 UUID 相同，但命中 MUA Union 档案，继续外部认证握手", username);
+                        user.sendPacket(new WrapperLoginServerEncryptionRequest(
+                                login.handshake.salt(), login.handshake.serverId(),
+                                login.handshake.keyPair().getPublic().getEncoded(), true));
+                    } else {
+                        synchronized (pending) {
+                            pending.remove(channel, login);
+                        }
+                        SMPAuthPlugin.LOGGER.info("登录阶段外部认证 {}：UUID 与离线 UUID 相同且未命中 MUA Union 档案，按离线登录处理", username);
+                        resumeLogin(user, channel, login);
+                    }
+                });
+            });
+        } catch (RejectedExecutionException e) {
+            synchronized (pending) {
+                pending.remove(channel, login);
+            }
+            resumeLogin(user, channel, login);
+        }
+    }
+
+    private Pending preparePending(User user, Object channel, WrapperLoginClientLoginStart start,
+                                   String username, UUID offlineUuid) {
         expireStalePending();
         synchronized (pending) {
             Pending old = pending.remove(channel);
@@ -134,15 +207,14 @@ public final class ExternalAuthPacketListener extends PacketListenerAbstract {
         ExternalAuthResults.remove(offlineUuid);
 
         SessionKeyExchange.ServerHandshake handshake = SessionKeyExchange.generate(random);
-        Pending login = new Pending(channel, username, offlineUuid, claimed.get(),
+        Pending login = new Pending(channel, username, offlineUuid, start.getPlayerUUID().orElseThrow(),
                 start.getClientVersion(), start.getSignatureData().orElse(null),
                 handshake, ZstdNetCompat.isCompressed(channel), System.currentTimeMillis(),
                 user.getAddress());
         synchronized (pending) {
             pending.put(channel, login);
         }
-        user.sendPacket(new WrapperLoginServerEncryptionRequest(
-                handshake.salt(), handshake.serverId(), handshake.keyPair().getPublic().getEncoded(), true));
+        return login;
     }
 
     private void handleEncryptionResponse(PacketReceiveEvent event, User user, Object channel) {
