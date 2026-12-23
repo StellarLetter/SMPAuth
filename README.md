@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.3.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.5.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -21,7 +21,8 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 ### 外部认证（登录阶段，PacketEvents）
 
 1. Socket 连接进入；PacketEvents 在登录 `LOGIN_START` 拦截：
-   - LoginStart 里的 `profileId` 等于离线 UUID → 离线登录，放行给 Paper，走 SMPAuth 基础认证；
+   - LoginStart 里的 `profileId` 是 PCL 旧版离线 UUID → 离线登录，放行给 Paper，走 SMPAuth 基础认证；
+   - `profileId` 等于离线 UUID 时不能直接断定是离线登录：MUA（成员皮肤站 / Blessing Skin）账号默认按角色名生成 UUID，常与离线 UUID 相同。SMPAuth 会异步查询 Union 的 `.../api/union/profile/mapped/byname/<名字>`，返回的 uuid 与声明的一致（且名字在 `mua-force-offline-names` 之外）才视为 MUA 外部登录继续握手，否则按离线登录放行；
    - `profileId` 不等于离线 UUID → 视为客户端用启动器外置登录/正版启动，开始 26.4 的 X25519 会话密钥交换（`ClientboundKeyPacket`，`shouldAuthenticate=true`）。
 2. 客户端（原版客户端 + authlib-injector，或正版客户端）在本地调用 `joinServer`；access token 不出客户端。
 3. SMPAuth 服务端（不是 ZstdNet）用同一个 digest 查询外部服务：
@@ -89,11 +90,14 @@ external-auth=true
 mua-union-base=https://skin.mualliance.ltd/api/union/yggdrasil
 # 白名单皮肤站代码，多个用下划线连接，如 MUA_SJMC；留空表示没有白名单免邀请码通道
 mua-whitelist-sites=
+# 强制离线名单（逗号分隔的玩家名）：即使名字存在于 MUA Union 也按离线登录处理，不触发外部认证握手
+mua-force-offline-names=
 mojang-session-base=https://sessionserver.mojang.com
 external-auth-timeout-ms=5000
 ```
 
 - `mua-whitelist-sites` 的代码可从 `https://skin.mualliance.ltd/api/union` 的 `servers[].code` 获取，例如 `MUA`、`SJMC`、`FDC`；多个用 `_` 连接。
+- `mua-force-offline-names` 用逗号分隔玩家名（忽略大小写），用于“名字恰好是 Union 档案、但玩家实际用离线启动”的情况：这些名字不会触发 MUA 外部认证握手，直接按离线登录走 SMPAuth 基础认证。
 - `external-auth=false` 或未安装 PacketEvents 时，登录阶段外部认证不会启用；MUA/正版玩家回落到离线模式，走 SMPAuth 基础认证。
 - 修改设置后需要重启服务器。
 - 旧 `premium-check` 只影响档案首次认证时的 `premium` 标记，不影响外部认证。
@@ -149,7 +153,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.3.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.5.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 
@@ -160,7 +164,7 @@ cd D:\COSMOS\SMP\plugins\SMPAuth
 
 ## 已知限制
 
-- 正版/MUA 客户端若以离线启动且启动器传入标准离线 UUID（或 PCL 旧版离线 UUID），会走 SMPAuth 基础认证，不会使用外部认证；外部认证需要启动器外置/正版登录。其他启动器如传入无法识别的非标准离线 UUID，仍会被当作外部认证，客户端可能在 `joinServer` 阶段失败。
+- 正版/MUA 客户端若以离线启动且启动器传入标准离线 UUID（或 PCL 旧版离线 UUID），会走 SMPAuth 基础认证，不会使用外部认证；外部认证需要启动器外置/正版登录。MUA 账号的 UUID 恰与离线 UUID 相同时，SMPAuth 会用 Union profile 查询识别为 MUA 账号；如果同名玩家实际用离线启动，把名字加入 `mua-force-offline-names`。其他启动器如传入无法识别的非标准离线 UUID，仍会被当作外部认证，客户端可能在 `joinServer` 阶段失败。
 - 客户端本地 `joinServer` 失败会在客户端侧断开，服务端无法回退；服务端 `hasJoined` 失败会回退到 SMPAuth。
 - 外部认证不依赖 ZstdNet 或 Fabric 客户端模组：普通非压缩连接会启用原版 26.4 AES/CFB8 加密；只有 ZstdNet 压缩连接为保留明文压缩而跳过加密（传输机密性由外部认证/网络层保证，不由本插件提供）。
 - 外部认证结果（含外部 UUID）只对本次登录连接有效（绑定 Netty channel，2 分钟过期），不会成为可复用的令牌。

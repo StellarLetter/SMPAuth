@@ -23,6 +23,33 @@ class ExternalAuthVerifierTest {
     }
 
     @Test
+    void parsesUnionProfileUuid() {
+        UUID id = UUID.fromString("efa6214c-2194-3f29-907c-b0702ef043f9");
+        assertEquals(id, ExternalAuthVerifier.parseUnionProfileUuid(
+                "{\"internal_id\":44971,\"uuid\":\"efa6214c21943f29907cb0702ef043f9\","
+                        + "\"name\":\"sky_1024\",\"backend_scopes\":{\"bind\":\"MUA\",\"all\":[\"MUA\"]}}"));
+        assertEquals(id, ExternalAuthVerifier.parseUnionProfileUuid(
+                "{\"uuid\":\"efa6214c-2194-3f29-907c-b0702ef043f9\"}"));
+        assertNull(ExternalAuthVerifier.parseUnionProfileUuid("{}"));
+        assertNull(ExternalAuthVerifier.parseUnionProfileUuid("{\"uuid\":123}"));
+        assertNull(ExternalAuthVerifier.parseUnionProfileUuid("not json"));
+        assertNull(ExternalAuthVerifier.parseUnionProfileUuid(null));
+    }
+
+    @Test
+    void derivesUnionProfileBaseFromYggdrasilBase() {
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil"));
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil/only/MUA_SJMC"));
+        assertEquals("https://skin.mualliance.ltd/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://skin.mualliance.ltd/api/union/yggdrasil/excludes/SJMC/"));
+        assertEquals("https://example.com/api/union",
+                ExternalAuthVerifier.unionProfileBase("https://example.com/api/union"));
+        assertEquals("", ExternalAuthVerifier.unionProfileBase(null));
+    }
+
+    @Test
     void rejectsInvalidUuid() {
         assertNull(ExternalAuthVerifier.parseUuid(null));
         assertNull(ExternalAuthVerifier.parseUuid(""));

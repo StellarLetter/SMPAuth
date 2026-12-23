@@ -29,6 +29,7 @@ class PaperSettingsTest {
         assertTrue(text.contains("premium-check=true"));
         assertTrue(text.contains("hub-world=world"));
         assertTrue(text.contains("world-groups=default=world,world_nether,world_the_end"));
+        assertTrue(text.contains("mua-force-offline-names="));
         assertEquals(List.of("world", "world_nether", "world_the_end"),
                 settings.worldGroups().get("minecraft:default"));
     }
@@ -49,6 +50,28 @@ class PaperSettingsTest {
         PaperSettings settings = PaperSettings.load(file);
         assertTrue(settings.premiumCheck());
         assertEquals("world", settings.hubWorld());
+    }
+
+    @Test
+    void parsesForceOfflineNamesCaseInsensitivelyAndSkipsInvalid() throws Exception {
+        Path file = dir.resolve("settings.properties");
+        Files.writeString(file, "mua-force-offline-names= Alice, bob , bad name, ,Carol\n");
+        PaperSettings settings = PaperSettings.load(file);
+        assertTrue(settings.isMuaForceOffline("alice"));
+        assertTrue(settings.isMuaForceOffline("ALICE"));
+        assertTrue(settings.isMuaForceOffline("Bob"));
+        assertTrue(settings.isMuaForceOffline("carol"));
+        assertFalse(settings.isMuaForceOffline("dave"));
+        assertFalse(settings.isMuaForceOffline("bad name"));
+        assertFalse(settings.isMuaForceOffline(null));
+    }
+
+    @Test
+    void forceOfflineNamesEmptyByDefault() throws Exception {
+        Path file = dir.resolve("settings.properties");
+        Files.writeString(file, "premium-check=false\n");
+        PaperSettings settings = PaperSettings.load(file);
+        assertFalse(settings.isMuaForceOffline("sky_1024"));
     }
 
     @Test
