@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "me.stellarletter"
-version = "2.2.6"
+version = "2.2.7"
 
 base {
     archivesName = "SMPAuth-Paper"
