@@ -9,8 +9,10 @@ import java.util.UUID;
  * @param whitelisted  是否来自白名单 Union 皮肤站（只有 MUA 且白名单查询成功时为 true）
  * @param username     登录时提交的用户名
  * @param externalUuid 外部账号 UUID（Union UUID 或 Mojang UUID）；失败时为 null。只用于绑定，不作为玩家身份
+ * @param skin         外部会话服务返回的已签名皮肤属性（{@code hasJoined} 的 {@code textures}）；没有或不完整时为 null
  */
-public record ExternalAuthResult(ExternalAuthProvider provider, boolean whitelisted, String username, UUID externalUuid) {
+public record ExternalAuthResult(ExternalAuthProvider provider, boolean whitelisted, String username,
+                                 UUID externalUuid, SkinTextures skin) {
 
     public boolean verified() {
         return provider == ExternalAuthProvider.MUA || provider == ExternalAuthProvider.MOJANG;
@@ -21,6 +23,10 @@ public record ExternalAuthResult(ExternalAuthProvider provider, boolean whitelis
     }
 
     public static ExternalAuthResult failed(String username) {
-        return new ExternalAuthResult(ExternalAuthProvider.FAILED, false, username, null);
+        return new ExternalAuthResult(ExternalAuthProvider.FAILED, false, username, null, null);
+    }
+
+    /** 外部会话服务返回的已签名 {@code textures} 属性；value 与 signature 必须成对使用。 */
+    public record SkinTextures(String value, String signature) {
     }
 }

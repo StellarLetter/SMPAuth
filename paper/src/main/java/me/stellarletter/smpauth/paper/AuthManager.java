@@ -98,6 +98,9 @@ public final class AuthManager {
         boolean externalWhitelisted;
         ExternalAuthProvider externalProvider;
         UUID externalUuid;
+        /** 本次外部认证 hasJoined 返回的已签名皮肤属性（{@code textures}）；没有时为 null。 */
+        String externalSkinValue;
+        String externalSkinSignature;
         /** 本次外部认证成功后是否允许绑定到当前档案（不会与已绑定到其他档案的外部账号冲突）。 */
         boolean externalBindable;
 
@@ -183,6 +186,10 @@ public final class AuthManager {
             session.externalWhitelisted = external.whitelisted();
             session.externalProvider = external.provider();
             session.externalUuid = external.externalUuid();
+            if (external.skin() != null) {
+                session.externalSkinValue = external.skin().value();
+                session.externalSkinSignature = external.skin().signature();
+            }
         }
         PlayerRecord record = store.player(uuid);
         if (session.externalVerified) {
@@ -531,6 +538,7 @@ public final class AuthManager {
         record.name = player.getName();
         store.save();
         bindExternalIfPending(player, session);
+        applyExternalSkin(player, session);
 
         LOGGER.info("{} 通过认证（premium={}，{}）", record.name, record.premium, reason);
         say(player, reason + "，认证成功。");
@@ -560,6 +568,27 @@ public final class AuthManager {
             LOGGER.warn("{} 绑定外部账号 {}:{} 失败：{}", player.getName(), provider,
                     session.externalUuid, e.getMessage());
             say(player, "外部账号绑定失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 外部认证成功且会话服务返回了已签名皮肤时，交给可选的 SkinsRestorer 集成保存并应用皮肤。
+     * SkinsRestorer 未安装、未启用或调用失败都只记录日志，不影响认证。
+     */
+    private void applyExternalSkin(Player player, Session session) {
+        if (!session.externalVerified || session.externalProvider == null
+                || session.externalSkinValue == null || session.externalSkinSignature == null) {
+            return;
+        }
+        Plugin skinsRestorer = plugin.getServer().getPluginManager().getPlugin("SkinsRestorer");
+        if (skinsRestorer == null || !skinsRestorer.isEnabled()) {
+            return;
+        }
+        try {
+            ExternalSkinSync.apply(plugin, player.getUniqueId(), session.externalProvider,
+                    session.externalSkinValue, session.externalSkinSignature);
+        } catch (Throwable t) {
+            LOGGER.warn("{} 的外部认证皮肤同步失败：{}", player.getName(), t.toString());
         }
     }
 
