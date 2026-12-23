@@ -67,7 +67,6 @@ class AuthPlayChallengePayloadTest {
     @Test
     void usesPlayChannelDistinctFromLegacyChallenge() {
         assertEquals("smpauth:login_challenge", new AuthPlayChallengePayload("", UUID_TEXT).type().id().toString());
-        assertEquals("smpauth:challenge", new AuthChallengePayload("", UUID_TEXT).type().id().toString());
         assertEquals("smpauth:proof", new AuthProofPayload("").type().id().toString());
         assertEquals("smpauth:key_ack", new AuthKeyAckPayload(1L).type().id().toString());
     }

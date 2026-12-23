@@ -49,8 +49,8 @@ public final class AuthStore {
     /** 可复用邀请码最大的可兑换次数上限（0 表示不限）。 */
     public static final int MAX_USES = 100_000;
 
-    /** 数据格式版本 3：新增世界组权限范围（allowedGroups）与可复用邀请码（reusable/maxUses/uses/base）。 */
-    public static final int CURRENT_DATA_VERSION = 3;
+    /** 数据格式版本 4：新增外部认证身份绑定（外部账号 UUID → 本地离线 UUID）。 */
+    public static final int CURRENT_DATA_VERSION = 4;
 
     private static final Pattern GROUP_ID = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+");
 
@@ -60,6 +60,8 @@ public final class AuthStore {
         public Map<String, InviteCode> invites = new LinkedHashMap<>();
         /** 管理员授予的“全部世界组”权限（仅当玩家的码本身有限制范围时才有意义）。 */
         public Set<String> unrestrictedPlayers = new LinkedHashSet<>();
+        /** 外部认证身份绑定：provider:externalUuid → 本地档案。 */
+        public Map<String, ExternalBinding> externalBindings = new LinkedHashMap<>();
     }
 
     private final Path file;
@@ -89,6 +91,9 @@ public final class AuthStore {
             }
             if (loaded.unrestrictedPlayers == null) {
                 loaded.unrestrictedPlayers = new LinkedHashSet<>();
+            }
+            if (loaded.externalBindings == null) {
+                loaded.externalBindings = new LinkedHashMap<>();
             }
             data = loaded;
             if (loaded.version < 2) {
@@ -212,6 +217,76 @@ public final class AuthStore {
             record.name = name;
         }
         return record;
+    }
+
+    // ------------------------------------------------------------------
+    // 外部认证身份绑定
+    // ------------------------------------------------------------------
+
+    private static String bindingKey(String provider, String externalUuid) {
+        return provider.trim().toUpperCase(Locale.ROOT) + ":" + externalUuid.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** 按外部账号查找绑定；未绑定返回 null。 */
+    public synchronized ExternalBinding externalBinding(String provider, String externalUuid) {
+        if (provider == null || provider.isBlank() || externalUuid == null || externalUuid.isBlank()) {
+            return null;
+        }
+        return data.externalBindings.get(bindingKey(provider, externalUuid));
+    }
+
+    public synchronized boolean hasExternalBinding(UUID localUuid) {
+        return !externalBindings(localUuid).isEmpty();
+    }
+
+    public synchronized List<ExternalBinding> externalBindings(UUID localUuid) {
+        List<ExternalBinding> result = new ArrayList<>();
+        if (localUuid == null) {
+            return result;
+        }
+        String uuid = localUuid.toString();
+        for (ExternalBinding binding : data.externalBindings.values()) {
+            if (binding != null && uuid.equalsIgnoreCase(binding.localUuid)) {
+                result.add(binding);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 把外部账号绑定到本地档案。一个外部账号只能绑定一个本地档案；同一本地档案可绑定多个外部账号。
+     * 重复绑定同一对（{@code provider, externalUuid}）是幂等的。
+     */
+    public synchronized ExternalBinding bindExternal(UUID localUuid, String provider, String externalUuid) {
+        if (localUuid == null || provider == null || provider.isBlank() || externalUuid == null || externalUuid.isBlank()) {
+            throw new AuthException("外部账号信息不完整");
+        }
+        String normalizedProvider = provider.trim().toUpperCase(Locale.ROOT);
+        String normalizedExternal = externalUuid.trim().toLowerCase(Locale.ROOT);
+        try {
+            UUID.fromString(normalizedExternal);
+        } catch (IllegalArgumentException e) {
+            throw new AuthException("外部账号 UUID 格式不正确");
+        }
+        if (data.players.get(localUuid.toString()) == null) {
+            throw new AuthException("玩家档案不存在");
+        }
+        String key = bindingKey(normalizedProvider, normalizedExternal);
+        ExternalBinding existing = data.externalBindings.get(key);
+        if (existing != null) {
+            if (localUuid.toString().equalsIgnoreCase(existing.localUuid)) {
+                return existing;
+            }
+            throw new AuthException("该外部账号已绑定到其他玩家档案");
+        }
+        ExternalBinding binding = new ExternalBinding();
+        binding.provider = normalizedProvider;
+        binding.externalUuid = normalizedExternal;
+        binding.localUuid = localUuid.toString();
+        binding.boundAt = System.currentTimeMillis();
+        data.externalBindings.put(key, binding);
+        save();
+        return binding;
     }
 
     // ------------------------------------------------------------------
@@ -662,7 +737,7 @@ public final class AuthStore {
     }
     /** 把尚未绑定的码绑定给玩家（普通码或已生成的序号子码）。 */
     private InviteCode bind(InviteCode invite, PlayerRecord record, UUID uuid, String name) {
-        if (record != null && record.hasCredential()) {
+        if (record != null && (record.hasCredential() || hasExternalBinding(uuid))) {
             throw new AuthException("你的账号已绑定，无需再使用邀请码");
         }
         if (record != null && record.inviteCode != null) {
@@ -685,7 +760,7 @@ public final class AuthStore {
             throw new AuthException("邀请码已撤销");
         }
         PlayerRecord record = data.players.get(uuid.toString());
-        if (record != null && record.hasCredential()) {
+        if (record != null && (record.hasCredential() || hasExternalBinding(uuid))) {
             throw new AuthException("你的账号已绑定，无需再使用邀请码");
         }
         if (record != null && record.inviteCode != null) {

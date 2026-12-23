@@ -1,5 +1,8 @@
 package me.stellarletter.smpauth.paper;
 
+import com.github.retrooper.packetevents.PacketEvents;
+import me.stellarletter.smpauth.paper.login.ExternalAuthPacketListener;
+import me.stellarletter.smpauth.paper.login.ExternalAuthResults;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -20,6 +23,7 @@ public final class SMPAuthPlugin extends JavaPlugin {
     public static final Logger LOGGER = LoggerFactory.getLogger("SMPAuth");
 
     private AuthManager manager;
+    private ExternalAuthPacketListener externalAuthListener;
 
     @Override
     public void onEnable() {
@@ -28,6 +32,22 @@ public final class SMPAuthPlugin extends JavaPlugin {
         }
         this.manager = new AuthManager(this);
         this.manager.start();
+
+        ExternalAuthResults.clear();
+        if (manager.settings().externalAuth()
+                && getServer().getPluginManager().isPluginEnabled("packetevents")) {
+            try {
+                externalAuthListener = new ExternalAuthPacketListener(manager.settings());
+                PacketEvents.getAPI().getEventManager().registerListener(externalAuthListener);
+                LOGGER.info("登录阶段外部认证已启用（PacketEvents）：MUA Union + Mojang");
+            } catch (Throwable t) {
+                externalAuthListener = null;
+                LOGGER.warn("PacketEvents 登录监听注册失败，外部认证停用（仍使用 SMPAuth 基础认证）：{}", t.toString());
+            }
+        } else if (manager.settings().externalAuth()) {
+            LOGGER.warn("未检测到 PacketEvents 插件，登录阶段外部认证（MUA/Mojang）已停用；"
+                    + "玩家仍可使用邀请码/密码认证。");
+        }
 
         Messenger messenger = getServer().getMessenger();
         messenger.registerOutgoingPluginChannel(this, PaperProtocol.CHANNEL_CHALLENGE);
@@ -55,6 +75,16 @@ public final class SMPAuthPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (externalAuthListener != null) {
+            try {
+                PacketEvents.getAPI().getEventManager().unregisterListener(externalAuthListener);
+            } catch (Throwable ignored) {
+                // PacketEvents 可能已先停用。
+            }
+            externalAuthListener.shutdown();
+            externalAuthListener = null;
+        }
+        ExternalAuthResults.clear();
         if (manager != null) {
             manager.stop();
             manager = null;

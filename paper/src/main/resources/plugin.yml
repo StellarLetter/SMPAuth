@@ -2,8 +2,9 @@ name: SMPAuth
 version: '${version}'
 main: me.stellarletter.smpauth.paper.SMPAuthPlugin
 api-version: '26.4'
-description: Invite-code authentication with client key challenge, password fallback, in-place freeze and world-group scoping.
+description: Invite-code authentication with client key challenge, password fallback, MUA/Mojang external authentication, in-place freeze and world-group scoping.
 authors: [cosmos]
+softdepend: [packetevents]
 commands:
   invite:
     description: Redeem an invite code or manage your invite codes

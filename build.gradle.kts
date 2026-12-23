@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "me.stellarletter"
-version = "1.6.0"
+version = "1.7.0"
 base {
     archivesName = "SMPAuth"
 }
@@ -16,7 +16,6 @@ fun prop(name: String): String =
 val minecraftVersion = prop("minecraft_version")
 val loaderVersion = prop("loader_version")
 val fabricVersion = prop("fabric_version")
-val worldsVersion = prop("worlds_version")
 // toolchain is always 25: MC 26.4 class files are 69, and Loom 1.19 also needs JVM 25
 val javaVersion = prop("java_version")
 
@@ -28,19 +27,12 @@ java {
 
 repositories {
     mavenCentral()
-    // mc-worlds is published on Modrinth; GitHub Packages would need a token.
-    maven("https://api.modrinth.com/maven") {
-        content { includeGroup("maven.modrinth") }
-    }
 }
 
 dependencies {
     minecraft("com.mojang:minecraft:$minecraftVersion")
     implementation("net.fabricmc:fabric-loader:$loaderVersion")
     implementation("net.fabricmc.fabric-api:fabric-api:$fabricVersion")
-
-    // Compile-time only: the server's mods/ folder provides Worlds at runtime.
-    compileOnly("maven.modrinth:mc-worlds:$worldsVersion")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
@@ -67,13 +59,3 @@ tasks.processResources {
     }
 }
 
-// Explicit test-server deploy; `build` never touches a server on its own.
-val testServerModsDir = layout.projectDirectory.dir("../../server/26.4-fabric-localtest/mods")
-
-tasks.register<Copy>("deployToTestServer") {
-    group = "fabric"
-    description = "Copy the built mod jar into the local 26.4 test server mods folder"
-    dependsOn(tasks.named("jar"))
-    from(tasks.named<Jar>("jar").flatMap { it.archiveFile })
-    into(testServerModsDir)
-}
