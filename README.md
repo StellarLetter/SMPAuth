@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.6.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.7.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -133,7 +133,7 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 | `/login <密码>` | 未认证玩家 | 密码登录（未认证玩家白名单命令） |
 | `/set <密码>` | 已认证玩家 / 待设置密码玩家 | 设置/修改密码 |
 | `/hub` | 已认证玩家 | 传送到 `hub-world` 出生点 |
-| `/auth [玩家]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时是首次回退的唯一途径；外部认证通过但未绑定且无原凭据时，放行后一并绑定该外部账号 |
+| `/auth [玩家]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时是首次回退的唯一途径；外部认证通过但未绑定时，放行后直接完成认证并绑定该外部账号（不要求设置密码/下发密钥） |
 | `/auth root <深度> <数量> [<世界组,...>]` | 控制台/RCON | 创建根邀请码 |
 | `/auth multiple ...` | 控制台/RCON | 创建可复用根码 |
 | `/auth info <玩家>` / `/auth code <码>` | 已认证 OP / 控制台 / RCON | 查询档案（含外部认证绑定）/邀请码 |
@@ -160,7 +160,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.6.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.7.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 

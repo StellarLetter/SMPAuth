@@ -1263,6 +1263,12 @@ public final class AuthManager {
             record.approvedBy = session.approvedBy;
         }
         store.save();
+        if (session.externalVerified) {
+            // 本次登录的外部认证（MUA/Mojang）已通过：管理员放行后直接完成认证并绑定该外部账号。
+            // 不再下发客户端密钥或要求设置密码（客户端没有应答密钥时也不会卡在设置密码）。
+            completeAuth(player, session, "管理员已放行（" + externalLabel(session) + "）");
+            return;
+        }
         if (session.clientPresent) {
             startKeyIssue(player, session, session.approvedBy, true);
             say(player, "管理员已放行，正在下发客户端密钥…");
