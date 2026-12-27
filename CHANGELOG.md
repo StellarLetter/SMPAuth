@@ -2,6 +2,13 @@
 
 > 项目唯一允许记录历史的地方，按会话记录。当前状态见 `AGENTS.md`、`README.md` 与 `docs/facts/`，意图见 `docs/intent.md`。非必要不读取本文件。
 
+## 2026-12-27 — 允许 Paper 反馈转发发送者以控制台身份执行（2.2.9）
+
+- 改动：`PaperCommandPolicy.isConsoleSender` 除 `ConsoleCommandSender`/`RemoteConsoleCommandSender` 外，也接受 Paper `Bukkit.createCommandSender` 生成的 `io.papermc.paper.commands.FeedbackForwardingSender`（按类名判断，不引用服务端内部类）。版本 2.2.8 → 2.2.9。
+- 原因：MCAgent 需要在管理员口头同意后以控制台身份代发邀请码并读回输出；Paper 会把自定义 `ConsoleCommandSender` 换成真实控制台（反馈外泄到控制台、调用方拿不到），只有 `createCommandSender` 的发送者能回收反馈，但它的类不是 `ConsoleCommandSender`，旧判据会拒绝。
+- 验证：`-p paper build` BUILD SUCCESSFUL；随 MCAgent 0.17.3 一并部署到本地 Paper 测试服，重启后生效。
+- 遗留：该放行只影响本插件自身的控制台判定，不改变玩家与命令方块的拒绝路径。
+
 ## 2026-12-27 — settings.properties 热重载
 
 - 改动：新增 `/smpauth reload`（权限 `smpauth.admin`，已认证 OP / 控制台 / RCON，命令方块不可用），只重载 `plugins/SMPAuth/settings.properties`。`AuthManager` 的 `settings`/`worldGroups` 由 `final` 改为 `volatile` 并在 `reloadSettings()` 中整体替换、按新 `world-groups` 重建世界组；`SMPAuthPlugin` 抽出 `applyExternalAuth()`（注销并重建 `ExternalAuthPacketListener`），因为 `ExternalAuthVerifier` 在构造时固化 MUA/Mojang 地址、白名单站点、超时与 `HttpClient`，只换设置对象不会生效；`PaperCommands` 增加 `smpauth` 分发与 Tab 补全，`plugin.yml` 增加 `smpauth` 命令声明。`data.json`、在线会话与已认证状态不变。
