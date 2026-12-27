@@ -4,7 +4,7 @@
 
 ## Paper 设置
 
-文件：`plugins/SMPAuth/settings.properties`（首次启动自动创建；修改设置后需重启服务器）。
+文件：`plugins/SMPAuth/settings.properties`（首次启动自动创建；修改后由 `/smpauth reload` 热重载，不必重启服务器）。
 
 | 键 | 默认值 | 当前校验/说明 |
 |---|---|---|

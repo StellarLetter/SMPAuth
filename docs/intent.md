@@ -31,7 +31,7 @@
 - 绑定成功后原离线密码/客户端密钥保留作备用，不删除。
 - 外部绑定按外部 UUID 记录；外部角色改名后得到新的本地离线 UUID，旧绑定不自动迁移。
 - 未认证期间只允许 `invite`、`login`、`set` 三类命令；外部认证失败首次回退时 `invite` 也被拒绝。
-- 修改 `settings.properties` 后需重启服务器。
+- 修改 `settings.properties` 后可用 `/smpauth reload` 热重载：只重载设置（含世界组与外部认证参数），不重载 `data.json`，不影响在线会话。
 - SkinsRestorer 皮肤同步是可选增强；未安装、未启用、API 不可用或 `hasJoined` 缺少已签名 `textures` 时跳过，不影响认证。
 
 ## 设计决定

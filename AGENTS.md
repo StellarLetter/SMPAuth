@@ -76,11 +76,11 @@ export GRADLE_USER_HOME=/mnt/d/Gradle/home
 
 | 文件 | 职责 | 改 X 看 Y |
 |---|---|---|
-| `SMPAuthPlugin.java` | 插件入口（`JavaPlugin`）：创建 `AuthManager`；条件注册 PacketEvents 登录监听；注册 PLAY 插件通道、事件监听、命令与每 5 tick 的 `tick` 任务；停用时注销并清理 | 改启动/关闭、插件消息分发、命令注册或监听器生命周期看这里 |
+| `SMPAuthPlugin.java` | 插件入口（`JavaPlugin`）：创建 `AuthManager`；`applyExternalAuth()` 按设置条件注册/重建 PacketEvents 登录监听；注册 PLAY 插件通道、事件监听、命令与每 5 tick 的 `tick` 任务；`reloadSettings()` 实现 `/smpauth reload`（只重载设置）；停用时注销并清理 | 改启动/关闭、设置热重载、插件消息分发、命令注册或监听器生命周期看这里 |
 | `AuthManager.java` | Paper 认证状态机：会话阶段、进服判定、外部认证结果消费、challenge/密钥下发与回执、认证完成、外部绑定与皮肤同步、冻结回拉、超时、世界组范围、邀请码与管理员命令业务、`/hub` | 改进服资格、认证流程、邀请码业务、管理员放行或世界组看这里；规则以 `README.md` 为准 |
 | `AuthListener.java` | Bukkit 事件监听：重复 ID、进服/退服、冻结（移动/传送/伤害/交互/物品/聊天/命令拦截）、世界切换后的越界检查 | 改未认证拦截的事件范围或会话挂钩看这里 |
 | `PaperSettings.java` | 读取、校验并首次生成 `settings.properties`，提供默认值与访问器 | 改配置项、默认值或校验看这里 |
-| `PaperCommands.java` | 解析并分发 `/invite`、`/invite-as`、`/invite-multiple-as`、`/login`、`/set`、`/hub`、`/auth`，处理权限来源与 Tab 补全 | 改命令参数、反馈、权限来源或补全看这里 |
+| `PaperCommands.java` | 解析并分发 `/invite`、`/invite-as`、`/invite-multiple-as`、`/login`、`/set`、`/hub`、`/auth`、`/smpauth`，处理权限来源与 Tab 补全 | 改命令参数、反馈、权限来源或补全看这里 |
 | `PaperCommandPolicy.java` | 未认证命令白名单（`invite`/`login`/`set`）与控制台/RCON 判定 | 改未认证可用命令或控制台判定看这里 |
 | `PaperDialogs.java` | 服务端原版对话框：邀请码、密码、设置密码输入 | 改认证输入界面与提示文案看这里 |
 | `PaperProtocol.java` | Paper 侧 PLAY 插件消息的字节编解码（VarInt/UTF 等）与通道常量 | 改插件消息格式或通道名看这里，并与 `src/main/java/me/stellarletter/smpauth/net/` 同步 |

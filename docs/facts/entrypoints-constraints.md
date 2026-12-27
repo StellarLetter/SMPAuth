@@ -9,7 +9,8 @@
 | Paper | `plugin.yml` 主类 `me.stellarletter.smpauth.paper.SMPAuthPlugin`；`onEnable` 创建 `AuthManager`，注册事件监听、命令、PLAY 插件通道与每 5 tick 的维护任务 |
 | Paper 外部认证 | 仅当 `settings.properties` 的 `external-auth=true` 且 PacketEvents 插件已启用时，创建并注册 `ExternalAuthPacketListener`；注册失败只记录警告并停用外部认证 |
 | Fabric 客户端 | `fabric.mod.json` 声明 `environment: "client"`，入口为 `me.stellarletter.smpauth.client.SMPAuthClient`；只有 `client` 入口，没有服务端入口 |
-| 命令 | `plugin.yml` 声明 `invite`、`invite-as`、`invite-multiple-as`、`login`、`set`、`hub`、`auth`；`PaperCommands` 统一执行与 Tab 补全；权限 `smpauth.admin` 默认 op |
+| 命令 | `plugin.yml` 声明 `invite`、`invite-as`、`invite-multiple-as`、`login`、`set`、`hub`、`auth`、`smpauth`；`PaperCommands` 统一执行与 Tab 补全；权限 `smpauth.admin` 默认 op |
+| 设置热重载 | `/smpauth reload` 调用 `SMPAuthPlugin.reloadSettings()`：`AuthManager.reloadSettings()` 替换设置快照并重建世界组，随后由 `SMPAuthPlugin.applyExternalAuth()` 注销并按新设置重建登录阶段外部认证监听器；`data.json` 与在线会话不变 |
 
 PLAY 插件通道：
 

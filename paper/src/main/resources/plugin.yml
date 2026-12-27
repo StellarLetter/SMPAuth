@@ -30,7 +30,11 @@ commands:
     description: Admin approval and invite code management
     usage: /auth [player] | /auth root <depth> <count> [<groups>] | /auth multiple <depth> <count> <uses> [<groups>] | /auth holdup <code> <groups> | /auth area <player> <groups> | /auth info <player> | /auth code <code> | /auth quota <player> <depth> <count>
     permission: smpauth.admin
+  smpauth:
+    description: Reload settings.properties without restarting the server
+    usage: /smpauth reload
+    permission: smpauth.admin
 permissions:
   smpauth.admin:
-    description: Allows SMPAuth admin commands (/auth, /invite-as, /invite-multiple-as)
+    description: Allows SMPAuth admin commands (/auth, /invite-as, /invite-multiple-as, /smpauth)
     default: op

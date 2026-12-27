@@ -112,8 +112,10 @@ public final class AuthManager {
 
     private final Plugin plugin;
     private final AuthStore store;
-    private final PaperSettings settings;
-    private final WorldGroups worldGroups;
+    /** settings.properties 的当前快照；{@link #reloadSettings()} 时整体替换。 */
+    private volatile PaperSettings settings;
+    /** 由当前设置快照派生的世界组；与 {@link #settings} 同时替换。 */
+    private volatile WorldGroups worldGroups;
     private final LoginAttemptTracker attemptTracker = new LoginAttemptTracker();
     private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
     private final Set<UUID> authenticated = ConcurrentHashMap.newKeySet();
@@ -139,6 +141,29 @@ public final class AuthManager {
 
     PaperSettings settings() {
         return settings;
+    }
+
+    /**
+     * 重新读取 {@code settings.properties}，替换设置快照并按新的 {@code world-groups} 重建世界组。
+     *
+     * <p>只影响之后的行为：{@code /hub} 目标世界、世界组范围判定、正版判定与外部认证查询参数；
+     * {@code data.json} 与在线会话不变。登录阶段外部认证监听器持有构造时的设置副本，需要由
+     * 插件入口在调用本方法后重建。</p>
+     *
+     * @return 重新加载后的设置快照
+     */
+    public PaperSettings reloadSettings() {
+        PaperSettings reloaded = PaperSettings.load(
+                plugin.getDataFolder().toPath().resolve(PaperSettings.FILE_NAME));
+        WorldGroups reloadedGroups = new WorldGroups(reloaded.worldGroups());
+        this.settings = reloaded;
+        this.worldGroups = reloadedGroups;
+        LOGGER.info("SMPAuth 设置已重新加载：正版判定 {}，大厅世界 {}，世界组 {}，外部认证 {}",
+                reloaded.premiumCheck() ? "开启" : "关闭（premium 固定为 false）",
+                reloaded.hubWorld(),
+                reloadedGroups.groups().keySet(),
+                reloaded.externalAuth() ? "启用" : "关闭");
+        return reloaded;
     }
 
     public void stop() {

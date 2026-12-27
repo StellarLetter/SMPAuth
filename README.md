@@ -106,7 +106,7 @@ external-auth-timeout-ms=5000
 - `mua-whitelist-sites` 的代码可从 `https://skin.mualliance.ltd/api/union` 的 `servers[].code` 获取，例如 `MUA`、`SJMC`、`FDC`；多个用 `_` 连接。
 - `mua-force-offline-names` 用逗号分隔玩家名（忽略大小写），用于“名字恰好是 Union 档案、但玩家实际用离线启动”的情况：这些名字不会触发 MUA 外部认证握手，直接按离线登录走 SMPAuth 基础认证。
 - `external-auth=false` 或未安装 PacketEvents 时，登录阶段外部认证不会启用；MUA/正版玩家回落到离线模式，走 SMPAuth 基础认证。
-- 修改设置后需要重启服务器。
+- 修改设置后可用 `/smpauth reload` 热重载（已认证 OP、控制台或 RCON）：重载 `settings.properties`、按新的 `world-groups` 重建世界组，并按新的 `external-auth` / MUA / Mojang 参数重建登录阶段外部认证监听器；`data.json`、在线玩家与已认证状态不受影响。重载后行为按新值判定，无需重启服务器。
 - 旧 `premium-check` 只影响档案首次认证时的 `premium` 标记，不影响外部认证。
 
 ZstdNet 的 `plugins/ZstdNet/zstdnet-server.properties` 保持认证关闭：
@@ -141,6 +141,7 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 | `/auth quota <玩家> <最大深度> <最大数量>` | 已认证 OP / 控制台 / RCON | 只提升已绑定邀请码的额度，不能凭空创建；玩家没有绑定码时报错 |
 | `/auth grant <玩家> <最大深度> <最大数量> [<邀请人>]` | 已认证 OP / 控制台 / RCON | 从邀请人的码建一张子码并直接绑定给目标玩家（占用邀请人名额）；邀请人解析规则同 `/auth` |
 | `/auth holdup <码> <世界组,...>` / `/auth area <玩家> <世界组,...|all>` | 已认证 OP / 控制台 / RCON | 调整世界组范围 |
+| `/smpauth reload` | 已认证 OP / 控制台 / RCON | 只重载 `settings.properties`（含世界组与外部认证参数）；不改 `data.json` 与在线会话。命令方块不能执行 |
 
 未认证期间只允许 `invite`、`login`、`set` 三类命令（外部认证失败首次回退时 `invite` 也无效）。
 

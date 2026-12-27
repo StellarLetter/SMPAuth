@@ -20,19 +20,22 @@ import java.util.UUID;
 /**
  * Paper 侧命令分发（plugin.yml 注册，参数与 README 一致）：
  * {@code /invite}、{@code /invite-as}、{@code /invite-multiple-as}、{@code /login}、{@code /set}、
- * {@code /hub}、{@code /auth}。
+ * {@code /hub}、{@code /auth}、{@code /smpauth}。
  *
  * <ul>
  *   <li>{@code /invite-as}、{@code /invite-multiple-as}：仅服务器控制台/RCON。</li>
  *   <li>{@code /auth}：已认证的 OP 玩家、服务器控制台/RCON；命令方块会被拒绝。</li>
  *   <li>{@code /auth root} 与无码玩家的 {@code /auth quota}：仅服务器控制台/RCON。</li>
+ *   <li>{@code /smpauth reload}：已认证的 OP 玩家、服务器控制台/RCON；只重载 {@code settings.properties}。</li>
  * </ul>
  */
 public final class PaperCommands implements CommandExecutor, TabCompleter {
 
+    private final SMPAuthPlugin plugin;
     private final AuthManager manager;
 
-    public PaperCommands(AuthManager manager) {
+    public PaperCommands(SMPAuthPlugin plugin, AuthManager manager) {
+        this.plugin = plugin;
         this.manager = manager;
     }
 
@@ -46,6 +49,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             case "set" -> setPassword(sender, args);
             case "hub" -> hub(sender);
             case "auth" -> auth(sender, args);
+            case "smpauth" -> smpauth(sender, args);
             default -> {
                 return false;
             }
@@ -495,6 +499,21 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
     }
 
     // ------------------------------------------------------------------
+    // /smpauth
+    // ------------------------------------------------------------------
+
+    private void smpauth(CommandSender sender, String[] args) {
+        if (!requirePrivileged(sender)) {
+            return;
+        }
+        if (args.length != 1 || !"reload".equalsIgnoreCase(args[0])) {
+            send(sender, "用法：/smpauth reload（只重载 settings.properties，不改 data.json 与在线会话）");
+            return;
+        }
+        send(sender, plugin.reloadSettings());
+    }
+
+    // ------------------------------------------------------------------
     // Tab 补全（只补子命令名，参数留给玩家/控制台）
     // ------------------------------------------------------------------
 
@@ -506,6 +525,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             switch (name) {
                 case "invite" -> out.addAll(List.of("create", "multiple", "info", "list", "revoke"));
                 case "auth" -> out.addAll(List.of("root", "multiple", "grant", "holdup", "area", "info", "code", "quota"));
+                case "smpauth" -> out.add("reload");
                 default -> {
                 }
             }

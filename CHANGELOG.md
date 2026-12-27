@@ -2,6 +2,13 @@
 
 > 项目唯一允许记录历史的地方，按会话记录。当前状态见 `AGENTS.md`、`README.md` 与 `docs/facts/`，意图见 `docs/intent.md`。非必要不读取本文件。
 
+## 2026-12-27 — settings.properties 热重载
+
+- 改动：新增 `/smpauth reload`（权限 `smpauth.admin`，已认证 OP / 控制台 / RCON，命令方块不可用），只重载 `plugins/SMPAuth/settings.properties`。`AuthManager` 的 `settings`/`worldGroups` 由 `final` 改为 `volatile` 并在 `reloadSettings()` 中整体替换、按新 `world-groups` 重建世界组；`SMPAuthPlugin` 抽出 `applyExternalAuth()`（注销并重建 `ExternalAuthPacketListener`），因为 `ExternalAuthVerifier` 在构造时固化 MUA/Mojang 地址、白名单站点、超时与 `HttpClient`，只换设置对象不会生效；`PaperCommands` 增加 `smpauth` 分发与 Tab 补全，`plugin.yml` 增加 `smpauth` 命令声明。`data.json`、在线会话与已认证状态不变。
+- 原因：用户要求增加热重载，只重载 `settings.properties`（不重载 `data.json`）。
+- 验证：共享 Gradle 9.9.1 执行 `-p paper test`（含 `PaperSettingsTest`、`PaperCommandPolicyTest` 等）与 `-p paper build` 均通过；用 PyYAML 解析 `plugin.yml` 确认 `smpauth` 命令与 `smpauth.admin` 权限声明正确。未在测试服实机执行 `/smpauth reload`。
+- 遗留问题：未在测试服联调重载后的行为（如外部认证参数改动、在线玩家世界组范围变化）；MCAgent 知识库 `mc-commands/` 未新增 `/smpauth` 说明。
+
 ## 2026-12-27 — 邀请码授予与默认发码行为调整
 
 - 改动：`AuthStore.adjustQuota` 不再给无绑定码的玩家现场创建个人根码，改为报错；新增 `AuthStore.grantChild`（从邀请人的码建子码并直接绑定给目标玩家）与 `AuthStore.createChildDefault`（默认 `[1,1]`、夹取到父码上限）。`AuthManager.approve` 增加自动发码：目标没有绑定码时从邀请人的码建 `[1,1]` 子码并绑定，邀请人默认是执行命令的 OP 自己，控制台/RCON 或 OP 无可用码时用命令里指定的 `<邀请人>`，解析失败不影响放行。新增 `/auth grant <玩家> <深度> <数量> [<邀请人>]`；`/invite` 无参数改为建码（夹取到父码上限），查看绑定码改到 `/invite info`；`/auth quota` 去掉 `consoleSource` 参数。
