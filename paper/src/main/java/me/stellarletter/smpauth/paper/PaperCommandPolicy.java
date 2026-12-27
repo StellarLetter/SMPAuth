@@ -41,8 +41,19 @@ public final class PaperCommandPolicy {
         return PENDING_ALLOWED.contains(command.substring(0, end).toLowerCase(Locale.ROOT));
     }
 
-    /** 原始命令来源是否为服务器控制台或 RCON（命令方块不算）。 */
+    /**
+     * Paper 的反馈转发发送者（{@code Bukkit.createCommandSender}）名字；它按控制台权限执行并把反馈
+     * 交给调用方，插件侧不能直接引用这个服务端内部类，因此按类名判断。
+     */
+    private static final String PAPER_FEEDBACK_SENDER = "io.papermc.paper.commands.FeedbackForwardingSender";
+
+    /**
+     * 原始命令来源是否为服务器控制台或 RCON（命令方块不算）。Paper 的反馈转发发送者同属控制台等价来源，
+     * 供其他插件以控制台身份执行命令并回收输出。
+     */
     public static boolean isConsoleSender(CommandSender sender) {
-        return sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
+        return sender instanceof ConsoleCommandSender
+                || sender instanceof RemoteConsoleCommandSender
+                || (sender != null && sender.getClass().getName().equals(PAPER_FEEDBACK_SENDER));
     }
 }
