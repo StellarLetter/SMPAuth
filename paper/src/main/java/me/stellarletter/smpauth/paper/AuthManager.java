@@ -15,6 +15,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -759,6 +760,23 @@ public final class AuthManager {
         }
     }
 
+    /** /invite 的默认行为：尽量按 [1,1] 创建子码，父码上限不够时夹取到上限。 */
+    public int createDefaultInvite(Player player) {
+        if (!isAuthenticated(player)) {
+            say(player, "请先完成认证。");
+            return 0;
+        }
+        try {
+            InviteCode created = store.createChildDefault(player.getUniqueId(), null);
+            say(player, "已创建邀请码 " + AuthCrypto.formatCode(created.code) + "（最大深度 " + created.maxDepth
+                    + "，最大数量 " + created.maxCount + "，世界组 " + AuthStore.groupsLabel(created.allowedGroups) + "）。");
+            return 1;
+        } catch (AuthException e) {
+            say(player, e.getMessage());
+            return 0;
+        }
+    }
+
     public String adminCreateInviteAs(String query, int maxDepth, int maxCount, String groupsCsv) {
         UUID ownerUuid;
         String ownerName;
@@ -1008,7 +1026,7 @@ public final class AuthManager {
                 say(player, "你绑定的邀请码：" + AuthStore.describe(invite));
             }
         }
-        say(player, "命令：/invite <邀请码> 兑换；/invite create [<深度> <数量> [<世界组,...>]] 创建子码；/invite multiple [<深度> <数量> <次数> [<世界组,...>]] 创建可复用码（每次兑换生成 前缀#序号）；/invite list；/invite revoke <邀请码>。");
+        say(player, "命令：/invite <邀请码> 兑换；/invite 直接创建一张 [1,1] 子码（父码上限不足时夹取到上限）；/invite create [<深度> <数量> [<世界组,...>]] 指定额度创建；/invite multiple [<深度> <数量> <次数> [<世界组,...>]] 创建可复用码（每次兑换生成 前缀#序号）；/invite info 查看本账号绑定码；/invite list；/invite revoke <邀请码>。");
         return 1;
     }
 
@@ -1078,7 +1096,7 @@ public final class AuthManager {
         return lines;
     }
 
-    public String adminRaiseQuota(String query, int newMaxDepth, int newMaxCount, boolean consoleSource) {
+    public String adminRaiseQuota(String query, int newMaxDepth, int newMaxCount) {
         List<PlayerRecord> records = resolveRecords(query);
         if (records.isEmpty()) {
             throw new AuthException("找不到玩家档案：" + query + "（可先用 /auth info 查询）");
@@ -1087,16 +1105,7 @@ public final class AuthManager {
             throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
         }
         PlayerRecord record = records.get(0);
-        boolean hadCode = record.inviteCode != null;
-        if (!hadCode && !consoleSource) {
-            throw new AuthException("该玩家还没有邀请码；个人根邀请码只能由服务器控制台或 RCON 创建");
-        }
         InviteCode invite = store.adjustQuota(UUID.fromString(record.uuid), newMaxDepth, newMaxCount);
-        if (!hadCode) {
-            return "已为 " + record.name + " 授予个人邀请码 " + AuthCrypto.formatCode(invite.code)
-                    + "（深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
-                    + "，剩余名额 " + invite.remaining + "）。";
-        }
         return "已将 " + record.name + " 的邀请码 " + AuthCrypto.formatCode(invite.code)
                 + " 上限提升为 深度 " + invite.maxDepth + " / 数量 " + invite.maxCount
                 + "（剩余名额 " + invite.remaining + "）。";
@@ -1114,6 +1123,74 @@ public final class AuthManager {
         } catch (IllegalArgumentException ignored) {
             return store.playersByName(trimmed);
         }
+    }
+
+    /** 邀请码来源玩家（子码的父码持有者）。 */
+    private record Inviter(UUID uuid, String name) {
+    }
+
+    /**
+     * 解析发码用的邀请人：显式指定优先；否则用执行者自己的邀请码；控制台/RCON 没有自己的码，必须指定。
+     */
+    private Inviter resolveInviter(CommandSender sender, String query) {
+        if (query != null && !query.isBlank()) {
+            return inviterByQuery(query.trim());
+        }
+        if (sender instanceof Player admin) {
+            PlayerRecord record = store.player(admin.getUniqueId());
+            if (record != null && record.inviteCode != null) {
+                return new Inviter(admin.getUniqueId(), admin.getName());
+            }
+            throw new AuthException("你自己没有可用的邀请码，请指定邀请人：/auth <玩家> <邀请人>");
+        }
+        throw new AuthException("控制台/RCON 请指定邀请人：/auth <玩家> <邀请人>");
+    }
+
+    private Inviter inviterByQuery(String query) {
+        Player online = findOnlinePlayer(query);
+        if (online != null) {
+            PlayerRecord record = store.player(online.getUniqueId());
+            if (record == null || record.inviteCode == null) {
+                throw new AuthException("玩家 " + online.getName() + " 没有可用的邀请码");
+            }
+            return new Inviter(online.getUniqueId(), online.getName());
+        }
+        List<PlayerRecord> records = resolveRecords(query);
+        if (records.isEmpty()) {
+            throw new AuthException("找不到邀请人：" + query);
+        }
+        if (records.size() > 1) {
+            throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定邀请人");
+        }
+        PlayerRecord record = records.get(0);
+        if (record.inviteCode == null) {
+            throw new AuthException("玩家 " + record.name + " 没有可用的邀请码");
+        }
+        return new Inviter(UUID.fromString(record.uuid), record.name);
+    }
+
+    /** 管理员显式授予一名玩家邀请码：从邀请人的码上创建子码并直接绑定给目标玩家。 */
+    public String adminGrantInvite(String query, int maxDepth, int maxCount, String inviterQuery, CommandSender sender) {
+        List<PlayerRecord> records = resolveRecords(query);
+        if (records.isEmpty()) {
+            throw new AuthException("找不到玩家档案：" + query + "（玩家需先进入过服务器）");
+        }
+        if (records.size() > 1) {
+            throw new AuthException("匹配到多个同名档案，请改用 UUID 精确指定");
+        }
+        PlayerRecord target = records.get(0);
+        if (target.inviteCode != null) {
+            throw new AuthException(target.name + " 已绑定邀请码 " + AuthCrypto.formatCode(target.inviteCode)
+                    + "；提升额度请用 /auth quota");
+        }
+        Inviter inviter = resolveInviter(sender, inviterQuery);
+        InviteCode granted = store.grantChild(inviter.uuid, UUID.fromString(target.uuid), maxDepth, maxCount, null);
+        LOGGER.info("{} 从 {} 的邀请码授予 {} 邀请码 {}（深度 {}，数量 {}）",
+                sender.getName(), inviter.name, target.name, AuthCrypto.formatCode(granted.code),
+                granted.maxDepth, granted.maxCount);
+        return "已从 " + inviter.name + " 的邀请码授予 " + target.name + " 邀请码 "
+                + AuthCrypto.formatCode(granted.code) + "（深度 " + granted.maxDepth
+                + " / 数量 " + granted.maxCount + "，剩余名额 " + granted.remaining + "）。";
     }
 
     private Player findOnlinePlayer(String query) {
@@ -1244,16 +1321,38 @@ public final class AuthManager {
     // 管理员操作
     // ------------------------------------------------------------------
 
-    /** 放行一名在线但未认证的玩家；返回给管理员看的反馈。 */
-    public String approve(Player target, String adminName) {
+    /**
+     * 放行一名在线但未认证的玩家；返回给管理员看的反馈。
+     *
+     * <p>若该玩家档案里没有绑定邀请码，会先从邀请人的邀请码上创建一张 [1,1] 子码并直接绑定给他，
+     * 让被放行者保有「只能再拉一人」的邀请能力。邀请人默认是执行命令的玩家自己；控制台/RCON
+     * 或执行者自己没有可用邀请码时必须通过 {@code inviterQuery} 指定。解析失败不影响放行本身。</p>
+     *
+     * @param inviterQuery 指定的邀请人（玩家名或 UUID），可为 null
+     */
+    public String approve(Player target, CommandSender sender, String inviterQuery) {
         String name = target.getName();
         if (isAuthenticated(target)) {
             return name + " 已经通过认证。";
         }
+        PlayerRecord record = store.playerOrCreate(target.getUniqueId(), name);
+        String note = "";
+        if (record.inviteCode == null) {
+            try {
+                Inviter inviter = resolveInviter(sender, inviterQuery);
+                InviteCode granted = store.grantChild(inviter.uuid, target.getUniqueId(), 1, 1, null);
+                LOGGER.info("{} 放行 {} 时从 {} 的邀请码创建并绑定 {}（深度 1，数量 1）",
+                        sender.getName(), name, inviter.name, AuthCrypto.formatCode(granted.code));
+                note = "；已从 " + inviter.name + " 的邀请码创建 " + AuthCrypto.formatCode(granted.code)
+                        + "（深度 1 / 数量 1）并绑定给他";
+            } catch (AuthException e) {
+                note = "；未发放邀请码：" + e.getMessage();
+            }
+        }
         Session session = session(target);
-        session.approvedBy = adminName;
+        session.approvedBy = sender.getName();
         startApproved(target, session);
-        return "已放行 " + name + "。";
+        return "已放行 " + name + note + "。";
     }
 
     private void startApproved(Player player, Session session) {

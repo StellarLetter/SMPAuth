@@ -96,7 +96,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             return;
         }
         if (args.length == 0) {
-            manager.inviteStatus(player);
+            manager.createDefaultInvite(player);
             return;
         }
         switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -133,6 +133,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
                 }
                 manager.createReusableInvite(player, depth, count, uses, groups(sender, args, 4));
             }
+            case "info" -> manager.inviteStatus(player);
             case "list" -> manager.listInvites(player);
             case "revoke" -> {
                 if (args.length != 2) {
@@ -143,7 +144,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             }
             default -> {
                 if (args.length != 1) {
-                    send(sender, "用法：/invite <邀请码> | /invite create ... | /invite multiple ... | /invite list | /invite revoke <邀请码>");
+                    send(sender, "用法：/invite（创建 [1,1] 子码）| /invite <邀请码> | /invite create ... | /invite multiple ... | /invite info | /invite list | /invite revoke <邀请码>");
                     return;
                 }
                 manager.redeemInvite(player, args[0]);
@@ -297,12 +298,13 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             if (!requirePrivileged(sender)) {
                 return;
             }
-            send(sender, manager.approve(player, sender.getName()));
+            send(sender, manager.approve(player, sender, null));
             return;
         }
         switch (args[0].toLowerCase(Locale.ROOT)) {
             case "root" -> authRoot(sender, args);
             case "multiple" -> authMultiple(sender, args);
+            case "grant" -> authGrant(sender, args);
             case "holdup" -> authHoldup(sender, args);
             case "area" -> authArea(sender, args);
             case "info" -> authInfo(sender, args);
@@ -439,7 +441,7 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             return;
         }
         try {
-            send(sender, manager.adminRaiseQuota(args[1], depth, count, PaperCommandPolicy.isConsoleSender(sender)));
+            send(sender, manager.adminRaiseQuota(args[1], depth, count));
         } catch (AuthException e) {
             send(sender, e.getMessage());
         }
@@ -449,8 +451,8 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
         if (!requirePrivileged(sender)) {
             return;
         }
-        if (args.length != 1) {
-            send(sender, "用法：/auth <玩家>");
+        if (args.length < 1 || args.length > 2) {
+            send(sender, "用法：/auth <玩家> [<邀请人>]");
             return;
         }
         Player target = Bukkit.getPlayerExact(args[0]);
@@ -466,7 +468,27 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
             return;
         }
         try {
-            send(sender, manager.approve(target, sender.getName()));
+            send(sender, manager.approve(target, sender, args.length > 1 ? args[1] : null));
+        } catch (AuthException e) {
+            send(sender, e.getMessage());
+        }
+    }
+
+    private void authGrant(CommandSender sender, String[] args) {
+        if (!requirePrivileged(sender)) {
+            return;
+        }
+        if (args.length < 4 || args.length > 5) {
+            send(sender, "用法：/auth grant <玩家名|UUID> <最大深度> <最大数量> [<邀请人>]");
+            return;
+        }
+        Integer depth = parseInt(sender, args[2]);
+        Integer count = parseInt(sender, args[3]);
+        if (depth == null || count == null) {
+            return;
+        }
+        try {
+            send(sender, manager.adminGrantInvite(args[1], depth, count, args.length > 4 ? args[4] : null, sender));
         } catch (AuthException e) {
             send(sender, e.getMessage());
         }
@@ -482,8 +504,8 @@ public final class PaperCommands implements CommandExecutor, TabCompleter {
         String name = command.getName().toLowerCase(Locale.ROOT);
         if (args.length == 1) {
             switch (name) {
-                case "invite" -> out.addAll(List.of("create", "multiple", "list", "revoke"));
-                case "auth" -> out.addAll(List.of("root", "multiple", "holdup", "area", "info", "code", "quota"));
+                case "invite" -> out.addAll(List.of("create", "multiple", "info", "list", "revoke"));
+                case "auth" -> out.addAll(List.of("root", "multiple", "grant", "holdup", "area", "info", "code", "quota"));
                 default -> {
                 }
             }

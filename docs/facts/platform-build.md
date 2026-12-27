@@ -9,7 +9,7 @@
 | Minecraft | 26.4 | `README.md`、`gradle.properties`、构建文件 |
 | 服务端 | Paper 26.4；`plugin.yml` 的 `api-version` 为 `26.4`；Paper API `26.4.build.71-alpha` | `README.md`、`paper/src/main/resources/plugin.yml`、`paper/build.gradle.kts` |
 | Java | 25（两个工程的 toolchain 都是 25；Loom 1.19 也要求 JVM 25） | `README.md`、`build.gradle.kts`、`paper/build.gradle.kts`、`gradle.properties` |
-| Paper 插件 | 版本 2.2.7；产物 `paper/build/libs/SMPAuth-Paper-2.2.7.jar` | `paper/build.gradle.kts`、`README.md` |
+| Paper 插件 | 版本 2.2.8；产物 `paper/build/libs/SMPAuth-Paper-2.2.8.jar` | `paper/build.gradle.kts`、`README.md` |
 | Fabric 客户端模组 | 版本 1.7.0；产物 `build/libs/SMPAuth-1.7.0.jar` | `build.gradle.kts`、`README.md` |
 | Fabric 构建链 | Loom `1.19-SNAPSHOT`；Fabric Loader `0.20.1`；Fabric API `0.169.4+26.4` | `build.gradle.kts`、`gradle.properties` |
 | Fabric 客户端运行要求 | Fabric Loader `>=0.20.1`、Fabric API、Minecraft `~26.4`、Java `>=25` | `src/main/resources/fabric.mod.json` |

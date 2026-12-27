@@ -486,6 +486,86 @@ public final class AuthStore {
     }
 
     /**
+     * 按默认额度创建子码：目标是一张 [1,1] 码，父码上限不够时夹取到上限
+     * （父码深度为 1 时得到深度 0 的子码，即只能再邀一人且对方不能再邀请）。
+     *
+     * @throws AuthException 玩家没有邀请码、父码已撤销/名额用完/不允许继续邀请
+     */
+    public synchronized InviteCode createChildDefault(UUID ownerUuid, List<String> requestedGroups) {
+        PlayerRecord owner = data.players.get(ownerUuid.toString());
+        if (owner == null || owner.inviteCode == null) {
+            throw new AuthException("你没有可用于邀请的邀请码（被管理员放行不授予邀请额度，可让管理员用 /auth grant 授予）");
+        }
+        InviteCode parent = data.invites.get(owner.inviteCode);
+        if (parent == null) {
+            throw new AuthException("你所绑定的邀请码已不存在，无法继续邀请");
+        }
+        int maxDepth = Math.min(1, Math.max(0, parent.maxDepth - 1));
+        int maxCount = Math.min(1, Math.max(0, parent.maxCount));
+        return createChild(ownerUuid, maxDepth, maxCount, requestedGroups);
+    }
+
+    /**
+     * 管理员代发：从邀请人的邀请码创建一张子码，并直接绑定给另一名玩家。
+     *
+     * <p>校验与扣减与 {@link #createChild} 一致（邀请人的码及其整条上级链各扣 1 个名额），
+     * 区别只是创建的码立刻归属于目标玩家，因此目标档案已有邀请码时会被拒绝。</p>
+     *
+     * @throws AuthException 邀请人没有可用邀请码、目标档案不存在或已绑定邀请码、参数越界等
+     */
+    public synchronized InviteCode grantChild(UUID sourceUuid, UUID targetUuid, int maxDepth, int maxCount,
+                                              List<String> requestedGroups) {
+        PlayerRecord source = data.players.get(sourceUuid.toString());
+        if (source == null || source.inviteCode == null) {
+            throw new AuthException("邀请人没有可用于邀请的邀请码");
+        }
+        PlayerRecord target = data.players.get(targetUuid.toString());
+        if (target == null) {
+            throw new AuthException("目标玩家档案不存在");
+        }
+        if (target.inviteCode != null) {
+            throw new AuthException("目标玩家已绑定邀请码，无需再授予");
+        }
+        InviteCode parent = data.invites.get(source.inviteCode);
+        if (parent == null) {
+            throw new AuthException("邀请人绑定的邀请码已不存在");
+        }
+        if (parent.revoked) {
+            throw new AuthException("邀请人绑定的邀请码已被撤销");
+        }
+        if (parent.maxDepth <= 0 || parent.maxCount <= 0) {
+            throw new AuthException("邀请人的邀请码设置为不允许继续邀请");
+        }
+        if (parent.remaining <= 0) {
+            throw new AuthException("邀请人的邀请名额已用完");
+        }
+        if (maxDepth < 0 || maxDepth > parent.maxDepth - 1) {
+            throw new AuthException("最大深度必须在 0~" + (parent.maxDepth - 1) + " 之间");
+        }
+        if (maxCount < 0 || maxCount > parent.maxCount) {
+            throw new AuthException("最大数量必须在 0~" + parent.maxCount + " 之间");
+        }
+        List<String> parentGroups = effectiveGroups(parent);
+        List<String> groups = resolveChildGroups(parentGroups, requestedGroups);
+
+        List<InviteCode> chain = checkChain(parent);
+        for (InviteCode current : chain) {
+            current.remaining--;
+        }
+
+        long now = System.currentTimeMillis();
+        InviteCode child = newCode(source.inviteCode, source.uuid, maxDepth, maxCount, false, now);
+        child.allowedGroups = groups == null ? null : List.copyOf(groups);
+        child.owner = target.uuid;
+        child.ownerName = target.name;
+        child.redeemedAt = now;
+        data.invites.put(child.code, child);
+        target.inviteCode = child.code;
+        save();
+        return child;
+    }
+
+    /**
      * 子码的权限范围：父码有限制时子码只能沿用或收窄（必须是父码范围的子集）；父码无限制时，
      * 未指定 = 不限制，指定则按指定集合限制。
      */
@@ -858,8 +938,8 @@ public final class AuthStore {
      *
      * <p>玩家已绑定邀请码：只允许把该码的 {@code maxDepth}/{@code maxCount} 调到不小于当前值；
      * 数量上限增加多少，{@code remaining} 就同步增加多少（已用掉的名额保持不变）。已有子码各自的
-     * 深度/数量上限不受影响；祖先码的名额也不会因提额而变化。玩家没有绑定邀请码（例如经 /auth 放行）时，
-     * 创建一张管理员授予的根码并直接绑定给该玩家。</p>
+     * 深度/数量上限不受影响；祖先码的名额也不会因提额而变化。玩家没有绑定邀请码时直接拒绝，
+     * 授予新码走 {@link #grantChild}（/auth grant）。</p>
      */
     public synchronized InviteCode adjustQuota(UUID playerUuid, int newMaxDepth, int newMaxCount) {
         checkLimits(newMaxDepth, newMaxCount);
@@ -868,15 +948,7 @@ public final class AuthStore {
             throw new AuthException("玩家档案不存在");
         }
         if (record.inviteCode == null) {
-            long now = System.currentTimeMillis();
-            InviteCode granted = newCode(null, null, newMaxDepth, newMaxCount, true, now);
-            granted.owner = record.uuid;
-            granted.ownerName = record.name;
-            granted.redeemedAt = now;
-            data.invites.put(granted.code, granted);
-            record.inviteCode = granted.code;
-            save();
-            return granted;
+            throw new AuthException("该玩家还没有绑定邀请码，无法提升额度（可用 /auth grant 授予）");
         }
         InviteCode invite = data.invites.get(record.inviteCode);
         if (invite == null) {

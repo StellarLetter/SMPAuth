@@ -2,6 +2,13 @@
 
 > 项目唯一允许记录历史的地方，按会话记录。当前状态见 `AGENTS.md`、`README.md` 与 `docs/facts/`，意图见 `docs/intent.md`。非必要不读取本文件。
 
+## 2026-12-27 — 邀请码授予与默认发码行为调整
+
+- 改动：`AuthStore.adjustQuota` 不再给无绑定码的玩家现场创建个人根码，改为报错；新增 `AuthStore.grantChild`（从邀请人的码建子码并直接绑定给目标玩家）与 `AuthStore.createChildDefault`（默认 `[1,1]`、夹取到父码上限）。`AuthManager.approve` 增加自动发码：目标没有绑定码时从邀请人的码建 `[1,1]` 子码并绑定，邀请人默认是执行命令的 OP 自己，控制台/RCON 或 OP 无可用码时用命令里指定的 `<邀请人>`，解析失败不影响放行。新增 `/auth grant <玩家> <深度> <数量> [<邀请人>]`；`/invite` 无参数改为建码（夹取到父码上限），查看绑定码改到 `/invite info`；`/auth quota` 去掉 `consoleSource` 参数。
+- 原因：用户要求（1）`/auth quota` 只能提升、不能凭空创建；（2）`/auth` 放行无码玩家时自动创建一张 `[1,1]` 邀请码；（3）`/invite` 在父码额度充足时默认创建 `[1,1]`。用户另外确认：邀请人默认用执行者自己的码、`/invite` 建不出 `[1,1]` 时夹取到父码上限、新增 `/auth grant` 给早先无码玩家补发。
+- 验证：共享 Gradle 9.9.1 执行 `test`（共享工程）与 `-p paper test` 全部通过；新增 `AuthStoreGrantChildTest`（授予绑定、目标已有码、邀请人无码、源上限约束、默认 `[1,1]` 与夹取）并改写 `AuthStoreAdminQuotaTest`（无码报错、提额持久化）。未在测试服联调，未实际验证聊天反馈。
+- 遗留问题：MCAgent 默认知识库 `mc-commands/auth.md`、`mc-commands/invite.md` 仍是旧行为，需按草稿审批后同步；测试服与云端插件未更新。
+
 ## 2026-12-27 — 规范化项目文档
 
 - 改动：新增 `AGENTS.md`、`docs/intent.md`、`docs/facts/platform-build.md`、`docs/facts/auth.md`、`docs/facts/dependencies.md`、`docs/facts/config-data.md`、`docs/facts/entrypoints-constraints.md` 与 `CHANGELOG.md`。`README.md` 保留原样，未改代码、构建文件或配置。

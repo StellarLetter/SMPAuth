@@ -4,7 +4,7 @@ SMPAuth 是朔望 SMP 的邀请制认证体系：Paper 插件是服务端主体�
 
 - 平台：Minecraft 26.4、Paper 26.4（API `26.4.build.71-alpha`）、Java 25
 - 本仓库：
-  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.7.jar`
+  - `paper/`：Paper 插件，产物 `SMPAuth-Paper-2.2.8.jar`
   - 根目录：Fabric **仅客户端**模组，产物 `SMPAuth-1.7.0.jar`
 - 服务端依赖：
   - **PacketEvents 2.15.1 或更新版本**（Paper/Spigot 插件）。用于登录阶段外部认证拦截；未安装时 SMPAuth 仍能工作，但登录阶段的 MUA/Mojang 外部认证停用。
@@ -125,7 +125,8 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 | 命令 | 可用者 | 说明 |
 |---|---|---|
 | `/invite <邀请码>` | 未认证玩家 | 兑换邀请码（外部认证失败且无 SMPAuth 凭据时会被拒绝，只能管理员放行） |
-| `/invite` | 已认证玩家 | 查看自己绑定的邀请码和剩余额度 |
+| `/invite` | 已认证且绑定邀请码的玩家 | 默认创建一张 `[1,1]` 子码；父码上限不足时夹取到上限（父码深度 1 → `[0,1]`） |
+| `/invite info` | 已认证玩家 | 查看自己绑定的邀请码和剩余额度 |
 | `/invite create [<深度> <数量> [<世界组,...>]]` | 已认证且绑定邀请码的玩家 | 创建子码；不带参数按 `0 0` |
 | `/invite multiple [<深度> <数量> <次数> [<世界组,...>]]` | 同上 | 创建可复用码；次数 0 = 不限 |
 | `/invite list` / `/invite revoke <码>` | 同上 | 列出/撤销自己创建的未兑换子码 |
@@ -133,14 +134,17 @@ ZstdNet 只压缩并给压缩连接附加传输标记，不查询 Union/Mojang�
 | `/login <密码>` | 未认证玩家 | 密码登录（未认证玩家白名单命令） |
 | `/set <密码>` | 已认证玩家 / 待设置密码玩家 | 设置/修改密码 |
 | `/hub` | 已认证玩家 | 传送到 `hub-world` 出生点 |
-| `/auth [玩家]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时是首次回退的唯一途径；外部认证通过但未绑定时，放行后直接完成认证并绑定该外部账号（不要求设置密码/下发密钥） |
+| `/auth [玩家] [邀请人]` | 已认证 OP / 控制台 / RCON | 放行在线玩家（未认证 OP 不能用）；外部认证失败且无凭据时是首次回退的唯一途径；外部认证通过但未绑定时，放行后直接完成认证并绑定该外部账号（不要求设置密码/下发密钥）。目标没有绑定邀请码时，自动从邀请人的码上建一张 `[1,1]` 子码并绑定给他：邀请人默认是执行命令的 OP 自己，控制台/RCON 或 OP 自己没有可用码时须用 `<邀请人>` 指定；解析失败不影响放行 |
 | `/auth root <深度> <数量> [<世界组,...>]` | 控制台/RCON | 创建根邀请码 |
 | `/auth multiple ...` | 控制台/RCON | 创建可复用根码 |
 | `/auth info <玩家>` / `/auth code <码>` | 已认证 OP / 控制台 / RCON | 查询档案（含外部认证绑定）/邀请码 |
-| `/auth quota <玩家> <最大深度> <最大数量>` | 已认证 OP / 控制台 / RCON（新个人根码仅控制台） | 提升邀请额度 |
+| `/auth quota <玩家> <最大深度> <最大数量>` | 已认证 OP / 控制台 / RCON | 只提升已绑定邀请码的额度，不能凭空创建；玩家没有绑定码时报错 |
+| `/auth grant <玩家> <最大深度> <最大数量> [<邀请人>]` | 已认证 OP / 控制台 / RCON | 从邀请人的码建一张子码并直接绑定给目标玩家（占用邀请人名额）；邀请人解析规则同 `/auth` |
 | `/auth holdup <码> <世界组,...>` / `/auth area <玩家> <世界组,...|all>` | 已认证 OP / 控制台 / RCON | 调整世界组范围 |
 
 未认证期间只允许 `invite`、`login`、`set` 三类命令（外部认证失败首次回退时 `invite` 也无效）。
+
+- 邀请能力只有两种来源：自己兑换一张邀请码，或管理员用 `/auth`（放行时自动）或 `/auth grant` 授予并绑定。被放行且拿到 `[1,1]` 码的玩家会占用邀请人的 1 个名额；邀请人名额用完时授予会被拒绝并回显原因。
 
 ## 数据文件
 
@@ -160,7 +164,7 @@ $env:JAVA_HOME = 'D:\Java\jdk-25.0.4.1+1'
 $env:GRADLE_USER_HOME = 'D:\Gradle\home'
 
 cd D:\COSMOS\SMP\plugins\SMPAuth
-.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.7.jar
+.\gradlew.bat -p paper build      # Paper 插件：paper/build/libs/SMPAuth-Paper-2.2.8.jar
 .\gradlew.bat build               # Fabric 客户端：build/libs/SMPAuth-1.7.0.jar（仅客户端）
 ```
 

@@ -55,26 +55,16 @@ class AuthStoreAdminQuotaTest {
     }
 
     @Test
-    void grantsPersonalInviteToPlayerWithoutCode() {
+    void rejectsPlayerWithoutCode() {
         AuthStore store = store();
         UUID bob = UUID.randomUUID();
         PlayerRecord record = store.playerOrCreate(bob, "Bob");
         assertNull(record.inviteCode);
 
-        InviteCode granted = store.adjustQuota(bob, 2, 3);
-        assertEquals(bob.toString(), granted.owner);
-        assertEquals("Bob", granted.ownerName);
-        assertNotNull(granted.redeemedAt);
-        assertTrue(granted.root);
-        assertEquals(granted.code, record.inviteCode);
-        assertEquals(2, granted.maxDepth);
-        assertEquals(3, granted.maxCount);
-        assertEquals(3, granted.remaining);
-
-        InviteCode child = store.createChild(bob, 1, 2);
-        assertEquals(granted.code, child.parent);
-        assertEquals(2, granted.remaining);
-        assertEquals(bob.toString(), child.creator);
+        AuthException error = assertThrows(AuthException.class, () -> store.adjustQuota(bob, 2, 3));
+        assertTrue(error.getMessage().contains("没有绑定邀请码"), error.getMessage());
+        assertNull(store.player(bob).inviteCode);
+        assertTrue(store.invitesCreatedBy(bob).isEmpty());
     }
 
     @Test
@@ -91,18 +81,20 @@ class AuthStoreAdminQuotaTest {
     void adjustedQuotaPersistsAcrossReload() {
         Path file = dir.resolve("smpauth").resolve("data.json");
         AuthStore store = new AuthStore(file);
+        InviteCode root = store.createRoot(3, 3);
         UUID bob = UUID.randomUUID();
-        store.playerOrCreate(bob, "Bob");
-        InviteCode granted = store.adjustQuota(bob, 2, 3);
+        store.redeem(bob, "Bob", root.code);
+        InviteCode raised = store.adjustQuota(bob, 4, 5);
         InviteCode child = store.createChild(bob, 1, 1);
 
         AuthStore reloaded = new AuthStore(file);
         PlayerRecord record = reloaded.player(bob);
-        InviteCode reloadedGrant = reloaded.invite(granted.code);
-        assertEquals(granted.code, record.inviteCode);
-        assertEquals(2, reloadedGrant.maxDepth);
-        assertEquals(3, reloadedGrant.maxCount);
-        assertEquals(2, reloadedGrant.remaining);
+        InviteCode reloadedGrant = reloaded.invite(raised.code);
+        assertEquals(raised.code, record.inviteCode);
+        assertEquals(4, reloadedGrant.maxDepth);
+        assertEquals(5, reloadedGrant.maxCount);
+        // 兑换本身不扣名额：root(3,3) 提额到 (4,5) 后剩 5，创建 1 个子码后剩 4
+        assertEquals(4, reloadedGrant.remaining);
         assertEquals(child.code, reloaded.invite(child.code).code);
     }
 }
